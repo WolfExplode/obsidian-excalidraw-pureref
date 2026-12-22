@@ -1,7 +1,7 @@
 import type { WorkspaceLeaf } from "obsidian";
 import type ExcalidrawPureRefPlugin from "../main";
 import { localLinkpath } from "./board-render";
-import { getExcalidrawApi, getExcalidrawFileForLeaf, type SceneElement } from "./excalidraw-view";
+import { getExcalidrawApi, getExcalidrawFileForLeaf, findEmbed, type SceneElement } from "./excalidraw-view";
 import { planGifPlayback, stillCandidates, stillSide, type VisibleGif } from "./gif-budget";
 import { isLodImageVisible } from "./image-lod-policy";
 import { attachPerLeafScanner } from "./leaf-scanner";
@@ -179,9 +179,8 @@ function update(plugin: ExcalidrawPureRefPlugin, leaf: WorkspaceLeaf, state: Sta
 		});
 	}
 	for (const { element, linkpath } of state.gifs) {
-		// CustomEmbeddable's stable id, as in gif-controls.ts.
-		const img = state.root.ownerDocument.getElementById(`embed-${element.id}`)?.querySelector<HTMLImageElement>("img");
-		if (!img || !state.root.contains(img)) continue;
+		const img = findEmbed(state.root, element.id)?.querySelector<HTMLImageElement>("img");
+		if (!img) continue;
 		live.set(element.id, { img, linkpath });
 		if (!img.naturalWidth || !isLodImageVisible(element, view)) continue;
 		const width = element.width * scale, height = element.height * scale;

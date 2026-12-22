@@ -817,7 +817,7 @@ index 70aa874..597ef81 100644
        ready,
        0,
 diff --git a/packages/excalidraw/components/App.tsx b/packages/excalidraw/components/App.tsx
-index 62d9af5..07788a6 100644
+index 62d9af5..d7d901f 100644
 --- a/packages/excalidraw/components/App.tsx
 +++ b/packages/excalidraw/components/App.tsx
 @@ -4,6 +4,8 @@ import React, { useContext } from "react";
@@ -961,7 +961,25 @@ index 62d9af5..07788a6 100644
  
            //zsviczian - shouldRenderAllEmbeddables
            const isVisible = this.shouldRenderAllEmbeddables || isElementInViewport(
-@@ -2097,7 +2178,7 @@ class App extends React.Component<AppProps, AppState> {
+@@ -1969,7 +2050,16 @@ class App extends React.Component<AppProps, AppState> {
+           const shouldRender = isVisible || hasBeenInitialized;
+ 
+           if (!shouldRender) {
+-            return null;
++            // zsviczian -- an empty place for it. Inserting an embed between others
++            // makes the browser restyle every one of them, so panning to embeds that
++            // were not shown before stuttered. This way it mounts without siblings.
++            return (
++              <div
++                key={el.id}
++                className="excalidraw__embeddable-container"
++                style={{ display: "none" }}
++              />
++            );
+           }
+ 
+           let src: IframeData | null;
+@@ -2097,7 +2187,7 @@ class App extends React.Component<AppProps, AppState> {
  
            // Modify the scale based on el.scale property
            const [xScale, yScale] = el.scale ?? [1, 1]; //zsviczian
@@ -970,7 +988,7 @@ index 62d9af5..07788a6 100644
  
            // scale video embeds based on zoom (capped) so that smaller embeds
            // on canvas when zoomed are still of legible quality
-@@ -2118,17 +2199,12 @@ class App extends React.Component<AppProps, AppState> {
+@@ -2118,17 +2208,12 @@ class App extends React.Component<AppProps, AppState> {
                  "is-hovered": isHovered,
                })}
                style={{
@@ -994,7 +1012,7 @@ index 62d9af5..07788a6 100644
                  display: isVisible ? "block" : "none",
                  opacity:
                    renderState.opacity *
-@@ -2159,9 +2235,9 @@ class App extends React.Component<AppProps, AppState> {
+@@ -2159,9 +2244,9 @@ class App extends React.Component<AppProps, AppState> {
                  }}*/
                  className="excalidraw__embeddable-container__inner"
                  style={{
@@ -1007,7 +1025,7 @@ index 62d9af5..07788a6 100644
                    pointerEvents: isActive
                      ? POINTER_EVENTS.enabled
                      : POINTER_EVENTS.disabled,
-@@ -2242,7 +2318,8 @@ class App extends React.Component<AppProps, AppState> {
+@@ -2242,7 +2327,8 @@ class App extends React.Component<AppProps, AppState> {
              </div>
            );
          })}
@@ -1017,7 +1035,7 @@ index 62d9af5..07788a6 100644
      );
    }
  
-@@ -2834,6 +2911,7 @@ class App extends React.Component<AppProps, AppState> {
+@@ -2834,6 +2920,7 @@ class App extends React.Component<AppProps, AppState> {
                                  : visibleElements
                              }
                              canvasNonce={canvasNonce}
@@ -1025,7 +1043,7 @@ index 62d9af5..07788a6 100644
                              selectionNonce={
                                this.state.selectionElement?.versionNonce
                              }
-@@ -4031,8 +4109,8 @@ class App extends React.Component<AppProps, AppState> {
+@@ -4031,8 +4118,8 @@ class App extends React.Component<AppProps, AppState> {
        if (isInitializedImageElement(element) && files[element.fileId]) {
          //zsviczian cancel any pending image load promises to avoid memory leaks
          const cacheData = this.imageCache.get(element.fileId);
@@ -1036,7 +1054,7 @@ index 62d9af5..07788a6 100644
          }
  
          this.imageCache.delete(element.fileId);
-@@ -4181,11 +4259,7 @@ class App extends React.Component<AppProps, AppState> {
+@@ -4181,11 +4268,7 @@ class App extends React.Component<AppProps, AppState> {
      this.files = {};
  
      //zsviczian
@@ -1049,7 +1067,7 @@ index 62d9af5..07788a6 100644
  
      this.imageCache.clear();
      this.resizeObserver?.disconnect();
-@@ -5913,7 +5987,8 @@ class App extends React.Component<AppProps, AppState> {
+@@ -5913,7 +5996,8 @@ class App extends React.Component<AppProps, AppState> {
      fileIds: readonly FileId[],
    ): Promise<void> => {
      const pendingImages = fileIds.flatMap((fileId) => {
@@ -1059,7 +1077,7 @@ index 62d9af5..07788a6 100644
        return image &&
          typeof (image as Promise<HTMLImageElement>).then === "function"
          ? [image as Promise<HTMLImageElement>]
-@@ -12050,9 +12125,9 @@ class App extends React.Component<AppProps, AppState> {
+@@ -12050,9 +12134,9 @@ class App extends React.Component<AppProps, AppState> {
                const crop = croppingElement.crop;
                const image =
                  isInitializedImageElement(croppingElement) &&
@@ -1071,7 +1089,7 @@ index 62d9af5..07788a6 100644
                  const uncroppedSize =
                    getUncroppedWidthAndHeight(croppingElement);
                  const instantDragOffset = vector(
-@@ -13899,6 +13974,14 @@ class App extends React.Component<AppProps, AppState> {
+@@ -13899,6 +13983,14 @@ class App extends React.Component<AppProps, AppState> {
        fileIds: elements.map((element) => element.fileId),
        files,
        createImage: () => new this.ownerWindow.Image(), // zsviczian -- decode images in the mounted editor realm, upstream #11974 follow-up
@@ -1086,7 +1104,7 @@ index 62d9af5..07788a6 100644
      });
  
      // zsviczian START -- an Obsidian popout may unmount while image decoding is pending
-@@ -13911,25 +13994,29 @@ class App extends React.Component<AppProps, AppState> {
+@@ -13911,25 +14003,29 @@ class App extends React.Component<AppProps, AppState> {
      // zsviczian END
  
      if (erroredFiles.size) {
@@ -1130,7 +1148,7 @@ index 62d9af5..07788a6 100644
    /** adds new images to imageCache and re-renders if needed */
    private addNewImagesToImageCache = async (
      imageElements: InitializedExcalidrawImageElement[] = getInitializedImageElements(
-@@ -14517,9 +14604,10 @@ class App extends React.Component<AppProps, AppState> {
+@@ -14517,9 +14613,10 @@ class App extends React.Component<AppProps, AppState> {
  
      const image =
        isInitializedImageElement(newElement) &&
@@ -1144,7 +1162,7 @@ index 62d9af5..07788a6 100644
  
      this.maybeCacheReferenceSnapPoints(event, [newElement]);
  
-@@ -14626,13 +14714,12 @@ class App extends React.Component<AppProps, AppState> {
+@@ -14626,13 +14723,12 @@ class App extends React.Component<AppProps, AppState> {
  
        const image =
          isInitializedImageElement(croppingElement) &&

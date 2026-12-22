@@ -1227,3 +1227,11 @@ export function applySceneView(leaf: WorkspaceLeaf | null, view: SceneView): boo
 		scrollY: size.height / (2 * zoom) - view.cy,
 	});
 }
+
+/**
+ * The element CustomEmbeddable (Obsidian Excalidraw) mounts for an embed. Looked up
+ * inside one editor: the id repeats in the page when a Board is open twice.
+ */
+export function findEmbed(root: HTMLElement, elementId: string): HTMLElement | null {
+	return root.querySelector<HTMLElement>(`#${CSS.escape(`embed-${elementId}`)}`);
+}

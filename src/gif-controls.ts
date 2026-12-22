@@ -1,7 +1,7 @@
 import { Notice, type TFile, type WorkspaceLeaf } from "obsidian";
 import type ExcalidrawPureRefPlugin from "../main";
 import { localLinkpath } from "./board-render";
-import { getExcalidrawApi, getExcalidrawFileForLeaf, getExcalidrawView, type SceneElement } from "./excalidraw-view";
+import { getExcalidrawApi, getExcalidrawFileForLeaf, getExcalidrawView, findEmbed, type SceneElement } from "./excalidraw-view";
 import { attachPerLeafScanner } from "./leaf-scanner";
 import { GifPlayer, type GifDecoderConstructor } from "./gif-player";
 
@@ -139,7 +139,7 @@ function gifFile(plugin: ExcalidrawPureRefPlugin, leaf: WorkspaceLeaf, element: 
 
 function gifImage(state: State, id: string): HTMLImageElement | null {
 	// CustomEmbeddable's stable id; never guess by DOM order or shared file URL.
-	const embed = state.root.ownerDocument.getElementById(`embed-${id}`);
+	const embed = findEmbed(state.root, id);
 	return embed && state.root.contains(embed) ? embed.querySelector<HTMLImageElement>("img") : null;
 }
 

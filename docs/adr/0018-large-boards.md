@@ -68,6 +68,21 @@ dropped; deleting the database only costs one slower opening.
 `ImageDecoder` was 1.8 times faster than `createImageBitmap` on a Blob, but was
 rejected: JPEG pixels differed by up to 8/255 and transparent edges by more.
 
+### Embeds coming into view
+
+The first pan after opening stuttered because embeds mount when first seen, and
+each one restyled the whole window. Three rules keep that cheap:
+
+- A mounted embed sends Obsidian's "layout-change" event, but does not ask for a
+  window layout update. That takes the classes off the body and every tab bar and
+  puts them back, although an embed changes nothing about the window.
+- Every embed keeps an empty place in the page from the start. Obsidian's CSS has
+  sibling rules, so inserting one between others restyled all of them.
+- Extended File Support reads a `.pur` file only as far as its preview.
+
+Look an embed up with `findEmbed`, inside its own editor. Its id repeats when a
+Board is open twice, which used to stop GIFs from being held still there.
+
 ### Imports
 
 Obsidian runs one file operation at a time and lists the whole folder for each new
@@ -118,7 +133,15 @@ Saving is unchanged: about 0.45 s, pausing the window for about 50 ms at most. T
 display refreshes every 17 ms, so an idle median cannot go lower.
 
 At rest, images are as sharp as in the original build or sharper: that one left
-some of them blurred. While a Board opens, its longest
-pauses (0.2 to 0.5 s) come from laying out embeds and browser compositing. The
-first pan right after opening is slower (p95 about 120-190 ms), as it
-was before originals were deferred.
+some of them blurred. While a Board opens, its longest pauses
+(0.2 to 0.5 s) come from laying out embeds and browser compositing.
+
+First pan after opening, 40 frames that bring 39 embeds into view, three runs each:
+
+| | Before | Now |
+| --- | --- | --- |
+| Median frame | 27-37 ms | 22-23 ms |
+| p95 | 143-165 ms | 54-91 ms |
+| Frames over 50 ms | 16-18 | 2-4 |
+
+What remains is mostly each embed's own first load, such as Obsidian's PDF viewer.

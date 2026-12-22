@@ -1291,7 +1291,7 @@ index 00000000..e3eb37ea
 +  });
 +};
 diff --git a/src/utils/customEmbeddableUtils.ts b/src/utils/customEmbeddableUtils.ts
-index 75ab8c52..7f140c21 100644
+index 75ab8c52..6c7fa6a4 100644
 --- a/src/utils/customEmbeddableUtils.ts
 +++ b/src/utils/customEmbeddableUtils.ts
 @@ -9,7 +9,13 @@ import {
@@ -1346,7 +1346,7 @@ index 75ab8c52..7f140c21 100644
    plugin.setDebounceActiveLeafChangeHandler();
    return {
      leaf: app.workspace.createLeafInParent(rootSplit, 0),
-@@ -53,6 +73,51 @@ export const createLeaf = (
+@@ -53,6 +73,59 @@ export const createLeaf = (
    };
  };
  
@@ -1355,12 +1355,14 @@ index 75ab8c52..7f140c21 100644
 +
 +/**
 + * As `createLeaf`, but holds back the layout updates this leaf asks for until
-+ * `settle` is called, then requests one for all embeds that were settling. The
-+ * leaf does not become the active one either.
++ * `settle` is called, then sends one "layout-change" for all embeds that were
++ * settling. The leaf does not become the active one either.
 + *
 + * The split is detached, yet inserting its leaf and opening a file in it each make
-+ * Obsidian lay out the whole window again. Mounting a hundred embeds that way
-+ * blocks a Board for seconds. Only this leaf's own requests are held back.
++ * Obsidian lay out the whole window again, which takes the classes off the body and
++ * every tab bar and puts them back. That restyles the page, so panning stuttered
++ * whenever embeds came into view. An embed changes nothing about the window, so
++ * only the event other plugins listen to is kept.
 + */
 +export const createSettlingLeaf = (
 +  view: ExcalidrawView,
@@ -1387,9 +1389,15 @@ index 75ab8c52..7f140c21 100644
 +      settled = true;
 +      owners.forEach((owner) => (owner.workspace = workspace));
 +      if (--settlingLeaves === 0) {
-+        (
-+          workspace as unknown as { onLayoutChange?: () => void }
-+        ).onLayoutChange?.();
++        const layout = workspace as unknown as {
++          requestLayoutChangeEvents?: () => void;
++          onLayoutChange?: () => void;
++        };
++        if (layout.requestLayoutChangeEvents) {
++          layout.requestLayoutChangeEvents();
++        } else {
++          layout.onLayoutChange?.();
++        }
 +      }
 +    },
 +  };
