@@ -335,17 +335,19 @@ export async function snapshotEmbeddableFile(app: App, file: TFile): Promise<str
 
 		let dataURL: string | null = null;
 		const canvas = container.querySelector("canvas");
+		const img = container.querySelector("img");
+		const out = createEl("canvas");
 		if (canvas) {
-			dataURL = canvas.toDataURL("image/png");
-		} else {
-			const img = container.querySelector("img");
-			if (img && img.complete && img.naturalWidth > 0) {
-				const out = createEl("canvas");
-				out.width = img.naturalWidth;
-				out.height = img.naturalHeight;
-				out.getContext("2d")?.drawImage(img, 0, 0);
-				dataURL = out.toDataURL("image/png");
-			}
+			// A canvas that a worker draws can only be copied, not encoded.
+			out.width = canvas.width;
+			out.height = canvas.height;
+			out.getContext("2d")?.drawImage(canvas, 0, 0);
+			dataURL = out.toDataURL("image/png");
+		} else if (img && img.complete && img.naturalWidth > 0) {
+			out.width = img.naturalWidth;
+			out.height = img.naturalHeight;
+			out.getContext("2d")?.drawImage(img, 0, 0);
+			dataURL = out.toDataURL("image/png");
 		}
 
 		if (dataURL) snapshotCache.set(file.path, { mtime: file.stat.mtime, size: file.stat.size, dataURL });

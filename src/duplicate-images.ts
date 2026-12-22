@@ -1,5 +1,5 @@
-/** Image identity fields; geometry and placement do not affect source identity. */
-export interface DuplicateImageCandidate {
+/** Media identity fields; geometry and placement do not affect source identity. */
+export interface DuplicateMediaCandidate {
 	id: string;
 	type: string;
 	isDeleted?: boolean;
@@ -9,7 +9,7 @@ export interface DuplicateImageCandidate {
 }
 
 export function imageDuplicateSignature(
-	element: DuplicateImageCandidate, cropKey: string, treatCropsAsDuplicates: boolean,
+	element: DuplicateMediaCandidate, cropKey: string, treatCropsAsDuplicates: boolean,
 ): string | null {
 	if (element.type !== "image" || !element.fileId) return null;
 	if (treatCropsAsDuplicates) {
@@ -21,14 +21,23 @@ export function imageDuplicateSignature(
 	return `image:${element.fileId}:${round(element.crop?.width)}x${round(element.crop?.height)}`;
 }
 
+/** Embeds have no `fileId`; `mediaKeys` (embeddedMediaKeys) says what each one shows. */
+function mediaDuplicateSignature(
+	element: DuplicateMediaCandidate, cropKey: string, treatCropsAsDuplicates: boolean, mediaKeys: ReadonlyMap<string, string>,
+): string | null {
+	if (element.type !== "embeddable") return imageDuplicateSignature(element, cropKey, treatCropsAsDuplicates);
+	const key = mediaKeys.get(element.id);
+	return key ? `embeddable:${key}` : null;
+}
+
 /** Keep every member of repeated source groups inside the current selection only. */
-export function selectedImagesWithDuplicates(
-	elements: readonly DuplicateImageCandidate[], selectedIds: Readonly<Record<string, boolean>>,
-	cropKey: string, treatCropsAsDuplicates: boolean,
+export function selectedMediaWithDuplicates(
+	elements: readonly DuplicateMediaCandidate[], selectedIds: Readonly<Record<string, boolean>>,
+	cropKey: string, treatCropsAsDuplicates: boolean, mediaKeys: ReadonlyMap<string, string>,
 ): string[] {
-	const selected = elements.filter(element => !element.isDeleted && selectedIds[element.id] && element.type === "image");
+	const selected = elements.filter(element => !element.isDeleted && selectedIds[element.id]);
 	const keyed = selected.map(element => ({
-		id: element.id, signature: imageDuplicateSignature(element, cropKey, treatCropsAsDuplicates),
+		id: element.id, signature: mediaDuplicateSignature(element, cropKey, treatCropsAsDuplicates, mediaKeys),
 	}));
 	const counts = new Map<string, number>();
 	for (const { signature } of keyed) {
@@ -37,16 +46,16 @@ export function selectedImagesWithDuplicates(
 	return keyed.filter(({ signature }) => signature && counts.get(signature)! > 1).map(({ id }) => id);
 }
 
-/** Delete later selected copies, keeping the first live image of each source in Board order. */
-export function selectedDuplicateImageIdsToDelete(
-	elements: readonly DuplicateImageCandidate[], selectedIds: Readonly<Record<string, boolean>>,
-	cropKey: string, treatCropsAsDuplicates: boolean,
+/** Delete later selected copies, keeping the first live element of each source in Board order. */
+export function selectedDuplicateMediaIdsToDelete(
+	elements: readonly DuplicateMediaCandidate[], selectedIds: Readonly<Record<string, boolean>>,
+	cropKey: string, treatCropsAsDuplicates: boolean, mediaKeys: ReadonlyMap<string, string>,
 ): string[] {
 	const seen = new Set<string>();
 	const duplicates: string[] = [];
 	for (const element of elements) {
 		if (element.isDeleted || !selectedIds[element.id]) continue;
-		const signature = imageDuplicateSignature(element, cropKey, treatCropsAsDuplicates);
+		const signature = mediaDuplicateSignature(element, cropKey, treatCropsAsDuplicates, mediaKeys);
 		if (!signature) continue;
 		if (seen.has(signature)) duplicates.push(element.id);
 		else seen.add(signature);

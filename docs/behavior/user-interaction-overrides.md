@@ -45,22 +45,25 @@ to a normal move so it cannot duplicate a newly clicked element.
 
 ## Canvas context menu
 
-- **Delete duplicate images is added** beside Select images with duplicates
-  when at least two images are selected and the native Delete action is available.
-  It keeps the first selected image of each source in Board order and removes
-  its other selected copies. Images outside the selection and unique images
-  remain untouched. Native and custom crops follow the same source-identity
-  policy as Select images with duplicates. Deletion uses the target Board's
-  native Delete action for binding cleanup and undo; it does not delete vault
-  attachments. Surviving original selections remain selected. A spinner shows
-  while the operation runs. This works in normal Board views and editable Popouts.
-- **Select images with duplicates is added** when at least two images are
-  selected. It keeps every selected image whose source also appears in another
-  selected image and deselects unique images and any non-image elements.
-  Copies outside the selection do not count. Native and custom crops of the same
-  source count as duplicates, following Find Duplicates' shared crop policy.
-  If all selected images are unique, the selection is cleared. This works in
-  the normal Board view and editable Popouts.
+- **Select media with duplicates is added** when at least two images or embeds
+  (GIF, video, audio, PDF, note, web page) are selected. It keeps everything
+  selected whose source also appears in another selected element, and deselects
+  the rest. Copies outside the selection do not count. If nothing repeats, the
+  selection is cleared. This works in the normal Board view and editable Popouts.
+  - **Images** match by source file; native and custom crops of one source count
+    as copies, following Find Duplicates' shared crop policy.
+  - **Embedded files** match by path or, for media up to 512 MB, by contents, so
+    a file saved under two names is found. Notes match by path only. Different
+    `#` targets, such as two pages of one PDF, are not duplicates.
+  - **Web embeds** match by link.
+  - An image and an embed of the same file do not match each other.
+- **Delete duplicate media is added** beside it when the native Delete action is
+  available. It keeps the first selected copy in Board order and removes its
+  other selected copies, using the same matching. Elements outside the selection
+  and unique elements remain untouched. Deletion uses the target Board's native
+  Delete action for binding cleanup and undo; it does not delete vault
+  attachments. Surviving original selections remain selected. Both actions show a
+  spinner and stop if the selection or Board changes while files are compared.
 - **Show in Explorer is added** when exactly one image with a local vault file
   is selected. It opens Windows File Explorer with that file selected, in the
   normal Board view and editable Popouts. A custom crop reveals its generated
@@ -82,7 +85,7 @@ to a normal move so it cannot duplicate a newly clicked element.
   counts too, including this plugin's own hold-C custom crop — see
   `TREAT_CROPS_AS_DUPLICATES` in
   [duplicate-finder.ts](../../src/duplicate-finder.ts)); for embeddables
-  (video, PDF, web embeds), the same link/vault file; for other element types,
+  (GIF, video, PDF, web embeds), the same file contents or link, as above; for other element types,
   matching geometry, style, and (for text) content — and selects every match
   found alongside the original, or shows a Notice if none exist. **Ctrl/Cmd+F**
   also runs Find Duplicates instead of Excalidraw's native "Find text on

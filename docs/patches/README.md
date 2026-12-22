@@ -1,5 +1,16 @@
 # Smooth image navigation renderer handoff
 
+## Large Boards (current)
+
+Two further patches implement [ADR 0018](../adr/0018-large-boards.md):
+
+- [excalidraw-0.18.140-large-boards.patch](excalidraw-0.18.140-large-boards.patch)
+  applies on top of the image-navigation patch below (renderer commit `2b5ce9c1`).
+- [obsidian-excalidraw-2.28.1-large-boards.patch](obsidian-excalidraw-2.28.1-large-boards.patch)
+  applies to consumer tag `2.28.1`.
+
+Build and install as described below. A public Excalidraw update replaces both.
+
 The host plugin can run against public Obsidian Excalidraw, but worker-backed
 JPEG navigation requires the narrow renderer changes in
 [excalidraw-0.18.140-image-navigation.patch](excalidraw-0.18.140-image-navigation.patch).

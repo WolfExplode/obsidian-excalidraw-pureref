@@ -1,5 +1,6 @@
 import type ExcalidrawPureRefPlugin from "../main";
 import { isExcalidrawLeaf } from "./excalidraw-view";
+import { SceneRevision } from "./scene-revision";
 import { attachPerLeafScanner, leafDocument, onEvent, type LeafScannerApi, type ScannerElement } from "./leaf-scanner";
 
 interface SelectionApi extends LeafScannerApi {
@@ -14,7 +15,15 @@ export function attachSelectionStatus(plugin: ExcalidrawPureRefPlugin): () => vo
 	item.title = "Selected Board elements; media includes images and embeds";
 	item.hidden = true;
 
-	const render = (api: SelectionApi) => {
+	const revision = new SceneRevision();
+	let shown: { api: SelectionApi; selected: unknown; text: string } | null = null;
+	/** Whether this scene change could alter the count; panning and zooming cannot. */
+	const isStale = (api: SelectionApi) => {
+		const sceneChanged = revision.changed(api.getSceneElements());
+		return sceneChanged || shown?.api !== api || shown.selected !== api.getAppState().selectedElementIds;
+	};
+
+	const describe = (api: SelectionApi) => {
 		const selected = api.getAppState().selectedElementIds ?? {};
 		let elements = 0;
 		let media = 0;
@@ -23,7 +32,11 @@ export function attachSelectionStatus(plugin: ExcalidrawPureRefPlugin): () => vo
 			elements++;
 			if (element.type === "image" || element.type === "embeddable" || element.type === "iframe") media++;
 		}
-		const text = `${elements} ${elements === 1 ? "element" : "elements"} selected · ${media} media`;
+		return `${elements} ${elements === 1 ? "element" : "elements"} selected · ${media} media`;
+	};
+
+	const render = (api: SelectionApi, text = describe(api)) => {
+		shown = { api, selected: api.getAppState().selectedElementIds, text };
 		if (item.textContent !== text) item.textContent = text;
 		item.hidden = false;
 	};
@@ -42,7 +55,11 @@ export function attachSelectionStatus(plugin: ExcalidrawPureRefPlugin): () => vo
 			return selectionApi;
 		},
 		scan(leaf, api) {
-			if (leaf === activeBoard()) render(api);
+			if (!isStale(api)) return;
+			// Finding the active leaf forces layout, so rule out drags and crops too.
+			const text = describe(api);
+			if (shown?.api === api && shown.text === text) shown.selected = api.getAppState().selectedElementIds;
+			else if (leaf === activeBoard()) render(api, text);
 		},
 		teardown(leaf) {
 			if (leaf === activeBoard()) item.hidden = true;

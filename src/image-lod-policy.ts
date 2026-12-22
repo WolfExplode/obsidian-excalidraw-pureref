@@ -9,9 +9,58 @@ export interface LodViewport {
 	zoom: { value: number };
 }
 
-/** MIME labels can be stale; JPEG bytes begin FF D8 FF (base64 /9j/). */
-export function isJpegProxySource(dataURL: string): boolean {
-	return /^data:image\/(?:jpeg|jpg|jfif|pjpeg);base64,\/9j\//.test(dataURL);
+/** What a renderer build knows of an image that it loads from a file when needed. */
+export interface ImageContent {
+	/** Path and modification time, where the image can be fetched. */
+	url: string;
+	byteLength: number;
+	mimeType: string;
+	/** The first bytes, one character each. */
+	signature: string;
+	/** Set for images with a size of their own. */
+	width?: number; height?: number;
+}
+
+/** An image's file, or a data URL from renderers that only have that. */
+export type ImageSource = ImageContent | string;
+
+/** Names this version of the file. */
+export function imageFileKey(source: ImageSource): string | undefined {
+	if (typeof source === "string") return undefined;
+	const { pathname, search } = new URL(source.url);
+	return search ? `${source.byteLength}|${pathname}${search}` : undefined;
+}
+
+/** Reading `dataURL` loads and encodes the image if the renderer also offers its file. */
+export function imageSourceOf(file: { dataURL?: string; content?: ImageContent } | undefined): ImageSource | undefined {
+	return file?.content?.mimeType.startsWith("image/") ? file.content : file?.dataURL;
+}
+
+/** The displayed size of an image whose file has already been measured. */
+export function measuredSize(file: { content?: ImageContent } | undefined): { width: number; height: number } | null {
+	const { width, height } = file?.content ?? {};
+	return width && height ? { width, height } : null;
+}
+
+const fileIsProxySource = new WeakMap<ImageContent, boolean>();
+
+/**
+ * Formats a worker can decode to the pixels the renderer would have drawn. MIME
+ * labels can be stale, so this reads the file's own signature, here in base64:
+ * JPEG FF D8 FF; PNG 89 "PNG"; WebP "RIFF"....  "WEBP"; AVIF "ftypavif". GIF and
+ * SVG stay native: a GIF animates, and an SVG has no fixed resolution.
+ */
+export function isProxySource(source: ImageSource): boolean {
+	if (typeof source !== "string") {
+		// Runs per image per frame.
+		let supported = fileIsProxySource.get(source);
+		if (supported === undefined) {
+			supported = /^(?:\xff\xd8\xff|\x89PNG\r\n\x1a\n|RIFF[^]{4}WEBP|[^]{4}ftypavif)/.test(source.signature);
+			fileIsProxySource.set(source, supported);
+		}
+		return supported;
+	}
+	return /^data:image\/[\w.+-]+;base64,(?:\/9j\/|iVBORw0KGgo|UklGR[\w+/]{6}XRUJQ|AAAA[\w+/]GZ0eXBhdmlm)/.test(source);
 }
 
 /** Public releases without the display-readiness seam keep their native renderer. */

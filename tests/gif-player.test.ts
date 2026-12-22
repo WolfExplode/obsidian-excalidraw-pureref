@@ -19,7 +19,7 @@ function fixture() {
 		close() { decoderClosed = true; },
 	};
 	const canvas = { width: 0, height: 0,
-		getContext: () => ({ drawImage: () => drawn.push(requested[requested.length - 1]) }),
+		getContext: () => ({ clearRect() {}, drawImage: () => drawn.push(requested[requested.length - 1]) }),
 		toBlob: (callback: (blob: Blob) => void) => callback(new Blob(["png"])),
 	} as unknown as HTMLCanvasElement;
 	const player = new GifPlayer(decoder, canvas, () => {}, () => time);

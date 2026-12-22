@@ -1,3 +1,4 @@
+import { measuredSize, type ImageContent } from "./image-lod-policy";
 import type { App, TFile, WorkspaceLeaf } from "obsidian";
 import { withBoardActivity } from "./board-activity";
 import {
@@ -103,6 +104,8 @@ export interface ExcalidrawApi {
 	/** The scene's binary files, keyed by an image element's `fileId`. */
 	getFiles?(): Record<string, {
 		dataURL?: string;
+		/** Set by hosts that encode `dataURL` on demand. */
+		content?: ImageContent;
 		mimeType?: string;
 		created?: number;
 	} | undefined>;
@@ -856,11 +859,13 @@ export function isImageElement(el: SceneElement): el is ImageSceneElement {
  * Decodes an image's natural pixel size from its dataURL, memoized per fileId so
  * a multi-image crop decodes each source at most once. Resolves null on failure.
  */
-export function makeNaturalSizeResolver(win: Window, files: Record<string, { dataURL?: string } | undefined>) {
+export function makeNaturalSizeResolver(win: Window, files: Record<string, { dataURL?: string; content?: ImageContent } | undefined>) {
 	const cache = new Map<string, Promise<{ w: number; h: number } | null>>();
 	return (fileId: string): Promise<{ w: number; h: number } | null> => {
 		const hit = cache.get(fileId);
 		if (hit) return hit;
+		const measured = measuredSize(files[fileId]);
+		if (measured) return Promise.resolve({ w: measured.width, h: measured.height });
 		const dataURL = files[fileId]?.dataURL;
 		const promise: Promise<{ w: number; h: number } | null> = !dataURL
 			? Promise.resolve(null)

@@ -1,0 +1,1715 @@
+diff --git a/src/constants/actionIcons.tsx b/src/constants/actionIcons.tsx
+index ea43cd45..e884f46d 100644
+--- a/src/constants/actionIcons.tsx
++++ b/src/constants/actionIcons.tsx
+@@ -1063,7 +1063,21 @@ export const penIcon = (pen: PenStyle) => {
+   }
+ };
+ 
++// Script icons are asked for on every toolbar render, which includes every pan frame.
++const svgElements = new Map<string, React.ReactElement>();
+ export const stringToSVG = (svg: string) => {
++  let element = svgElements.get(svg);
++  if (!element) {
++    element = parseStringToSVG(svg);
++    if (svgElements.size >= 500) {
++      svgElements.clear();
++    }
++    svgElements.set(svg, element);
++  }
++  return element;
++};
++
++const parseStringToSVG = (svg: string) => {
+   const sanitizedSvg = sanitizeSvgFromString(svg);
+   if (!sanitizedSvg) {
+     return <svg className="svg-icon excalidraw-icon-missing" />;
+diff --git a/src/core/managers/FileManager.ts b/src/core/managers/FileManager.ts
+index 9dba2fca..89339266 100644
+--- a/src/core/managers/FileManager.ts
++++ b/src/core/managers/FileManager.ts
+@@ -684,6 +684,12 @@ export class PluginFileManager {
+         if (excalidrawView.isClosingOrMigrating()) {
+           return;
+         }
++        // Drawings read their images from disk when needed, so they must follow it.
++        const changedImages =
++          excalidrawView.excalidrawData?.getChangedBitmapIds(file);
++        if (changedImages?.size) {
++          await excalidrawView.loadSceneFiles(false, changedImages);
++        }
+         if (matchesModifiedDrawing(excalidrawView)) {
+           const suppressionConsumed =
+             excalidrawView.consumeOwnWriteReloadSuppression();
+diff --git a/src/core/managers/MonkeyPatchManager.ts b/src/core/managers/MonkeyPatchManager.ts
+index e3a9cf07..ec1bbda8 100644
+--- a/src/core/managers/MonkeyPatchManager.ts
++++ b/src/core/managers/MonkeyPatchManager.ts
+@@ -93,6 +93,17 @@ export class MonkeyPatchManager {
+   private patchWorkspaceLeafExcalidrawDefault(): void {
+     const plugin = this.plugin;
+ 
++    // Obsidian drops a file's metadata between a save and re-indexing it. A drawing
++    // reopened in that gap would otherwise come up as markdown.
++    const isDrawingBeingReindexed = (filePath: string): boolean => {
++      const file = plugin.app.vault.getFileByPath(filePath);
++      return (
++        !!file &&
++        !plugin.app.metadataCache.getFileCache(file) &&
++        plugin.isExcalidrawFile(file)
++      );
++    };
++
+     this.plugin.register(
+       around(WorkspaceLeaf.prototype, {
+         // Drawings can be viewed as markdown or Excalidraw, and we keep track of the mode
+@@ -132,7 +143,8 @@ export class MonkeyPatchManager {
+             ) {
+               if (
+                 plugin.forceToOpenInMarkdownFilepath !== filePath &&
+-                fileShouldDefaultAsExcalidraw(filePath, plugin.app)
++                (fileShouldDefaultAsExcalidraw(filePath, plugin.app) ||
++                  isDrawingBeingReindexed(filePath))
+               ) {
+                 const newState: ViewState = {
+                   ...state,
+diff --git a/src/shared/BitmapContent.ts b/src/shared/BitmapContent.ts
+new file mode 100644
+index 00000000..5346cd31
+--- /dev/null
++++ b/src/shared/BitmapContent.ts
+@@ -0,0 +1,202 @@
++import type { App, TFile } from "obsidian";
++import type { DataURL } from "@zsviczian/excalidraw/types/excalidraw/types";
++import type { MimeType, Size } from "src/types/embeddedFileLoaderTypes";
++import { errorlog } from "src/utils/utils";
++
++const ENCODE_CHUNK_BYTES = 3 * 65536;
++
++/** Encodes in chunks because V8 would keep a string built in one go on its heap. */
++const encodeDataURL = (bytes: Uint8Array, mimeType: string): DataURL => {
++  const header = `data:${mimeType};base64,`;
++  const encoded = Buffer.allocUnsafeSlow(
++    header.length + Math.ceil(bytes.byteLength / 3) * 4,
++  );
++  let length = encoded.write(header, 0, "latin1");
++  for (let at = 0; at < bytes.byteLength; at += ENCODE_CHUNK_BYTES) {
++    const size = Math.min(ENCODE_CHUNK_BYTES, bytes.byteLength - at);
++    length += encoded.write(
++      Buffer.from(bytes.buffer, bytes.byteOffset + at, size).toString("base64"),
++      length,
++      "latin1",
++    );
++  }
++  return new TextDecoder("latin1").decode(encoded) as DataURL;
++};
++
++/** Files whose pixels are fixed, so that a prepared copy can stand in for them. */
++const DEFERRABLE_SIGNATURE =
++  /^(?:\xff\xd8\xff|\x89PNG\r\n\x1a\n|RIFF[^]{4}WEBP|[^]{4}ftypavif)/;
++
++/**
++ * One bitmap of the vault, shared by everything that refers to it.
++ *
++ * A Board may hold thousands of images and gigabytes of files. Only the start of
++ * each file is read when the Board opens. Whoever draws loads the URL, and only
++ * once the full image is needed; `dataURL` reads the file for whoever asks for it.
++ */
++export class BitmapContent {
++  public readonly byteLength: number;
++  /** Set if loading may wait until something needs the full image. */
++  public readonly width?: number;
++  public readonly height?: number;
++  private encoded: DataURL | null = null;
++
++  constructor(
++    private readonly app: App,
++    private readonly file: TFile,
++    public readonly mimeType: MimeType,
++    /** The first bytes as text, which tell the real format. */
++    public readonly signature: string,
++    size: Size,
++  ) {
++    this.byteLength = file.stat.size;
++    if (DEFERRABLE_SIGNATURE.test(this.signature)) {
++      this.width = size.width;
++      this.height = size.height;
++    }
++  }
++
++  /** Where the browser can load the same image by itself, also after a rename. */
++  get url(): string {
++    return this.app.vault.getResourcePath(this.file);
++  }
++
++  /** Empty if the file is gone, as for an image that was never found. */
++  get dataURL(): DataURL {
++    if (this.encoded === null) {
++      try {
++        this.encoded = encodeDataURL(
++          readFileSync(this.app, this.file),
++          this.mimeType,
++        );
++      } catch (error: unknown) {
++        errorlog({ where: "BitmapContent.dataURL", error });
++        return "" as DataURL;
++      }
++    }
++    return this.encoded;
++  }
++}
++
++interface DesktopAdapter {
++  fs: { readFileSync(path: string): Uint8Array };
++  fsPromises: {
++    open(
++      path: string,
++      flags: string,
++    ): Promise<{
++      read(
++        buffer: Uint8Array,
++        offset: number,
++        length: number,
++        position: number,
++      ): Promise<{ bytesRead: number }>;
++      stat(): Promise<{ size: number }>;
++      close(): Promise<void>;
++    }>;
++  };
++  getFullPath(path: string): string;
++}
++
++const readFileSync = (app: App, file: TFile): Uint8Array => {
++  const adapter = app.vault.adapter as unknown as DesktopAdapter;
++  return adapter.fs.readFileSync(adapter.getFullPath(file.path));
++};
++
++/** Large enough for the metadata that precedes the size in all but a few files. */
++const HEAD_BYTES = 65536;
++
++/**
++ * The start of a file, read outside the vault's queue, which runs one operation at
++ * a time. Null unless the file has the size the vault has on record: it may still
++ * be being written, and only the queue keeps reads and writes of a file apart.
++ */
++export const readBitmapHead = async (
++  app: App,
++  file: TFile,
++): Promise<Uint8Array | null> => {
++  const adapter = app.vault.adapter as unknown as Partial<DesktopAdapter>;
++  if (!adapter.fsPromises?.open || !adapter.fs?.readFileSync) {
++    return null;
++  }
++  try {
++    const handle = await adapter.fsPromises.open(
++      adapter.getFullPath(file.path),
++      "r",
++    );
++    try {
++      const head = new Uint8Array(Math.min(HEAD_BYTES, file.stat.size));
++      const [{ bytesRead }, { size }] = await Promise.all([
++        handle.read(head, 0, head.length, 0),
++        handle.stat(),
++      ]);
++      return size === file.stat.size && bytesRead === head.length && size > 0
++        ? head
++        : null;
++    } finally {
++      await handle.close();
++    }
++  } catch {
++    return null; // missing or locked: let the vault decide
++  }
++};
++/** File data as Excalidraw and scripts know it, with `dataURL` made on demand. */
++export interface BitmapFileData {
++  dataURL: DataURL;
++  readonly content?: BitmapContent;
++}
++
++/** Gives `file` a `dataURL` that is only encoded once it is read. */
++export const withBitmapContent = <T extends object>(
++  file: T,
++  content: BitmapContent,
++): T & BitmapFileData =>
++  Object.defineProperties(file, {
++    dataURL: {
++      enumerable: true,
++      configurable: true,
++      get: () => content.dataURL,
++      set(this: object, value: DataURL) {
++        Object.defineProperties(this, {
++          dataURL: {
++            value,
++            enumerable: true,
++            configurable: true,
++            writable: true,
++          },
++          content: { value: undefined, configurable: true },
++        });
++      },
++    },
++    // Not enumerable: copies made property by property hold the plain data URL.
++    content: { value: content, configurable: true },
++  }) as T & BitmapFileData;
++
++/** Like `{ ...file }`, without encoding a data URL that nobody has asked for. */
++export const cloneFileData = <T extends object>(file: T): T => {
++  const { content } = file as BitmapFileData;
++  if (!content) {
++    return { ...file };
++  }
++  // Saving copies every file of the Board, so this avoids property descriptors.
++  const clone: Partial<T> = {};
++  for (const key in file) {
++    if (key !== "dataURL") {
++      clone[key] = file[key];
++    }
++  }
++  return withBitmapContent(clone, content) as unknown as T;
++};
++
++/** Gives `target` the data URL of `source`, again without encoding it. */
++export const shareDataURL = <T extends object>(
++  target: T,
++  source: BitmapFileData,
++): T & BitmapFileData =>
++  source.content
++    ? withBitmapContent(target, source.content)
++    : Object.assign(target, { dataURL: source.dataURL });
++
++/** Whether the browser still has to fetch this image from the web. */
++export const isRemoteImage = (file: BitmapFileData): boolean =>
++  !file.content && file.dataURL.startsWith("http");
+diff --git a/src/shared/BitmapSizes.ts b/src/shared/BitmapSizes.ts
+new file mode 100644
+index 00000000..15278eba
+--- /dev/null
++++ b/src/shared/BitmapSizes.ts
+@@ -0,0 +1,133 @@
++import type { App, TFile } from "obsidian";
++import type { Size } from "src/types/embeddedFileLoaderTypes";
++import { errorlog } from "src/utils/utils";
++
++/** What the start of a bitmap's file told about it. */
++export interface MeasuredBitmap {
++  signature: string;
++  size: Size;
++}
++
++type StoredBitmap = MeasuredBitmap & { mtime: number; byteLength: number };
++interface StoredDrawing {
++  bitmaps: Map<string, StoredBitmap>;
++  used: number;
++}
++
++const STORE = "drawings";
++const LIFETIME_MS = 90 * 24 * 60 * 60 * 1000;
++
++const settled = <T>(request: IDBRequest<T>): Promise<T> =>
++  new Promise((resolve, reject) => {
++    request.onsuccess = () => resolve(request.result);
++    request.onerror = () =>
++      reject(request.error ?? new Error("IndexedDB request failed"));
++  });
++
++const openStore = async (app: App, mode: IDBTransactionMode) => {
++  const request = indexedDB.open(`Excalidraw bitmap sizes ${app.appId}`, 1);
++  request.onupgradeneeded = () => request.result.createObjectStore(STORE);
++  const database = await settled(request);
++  const transaction = database.transaction(STORE, mode);
++  transaction.oncomplete = transaction.onabort = () => database.close();
++  return transaction.objectStore(STORE);
++};
++
++/**
++ * The sizes of the bitmaps in one drawing, remembered between openings. Otherwise
++ * thousands of files would each have to be opened before the first can be shown.
++ * This only saves time: whatever is missing or out of date is measured again.
++ */
++export class BitmapSizes {
++  private readonly measured = new Map<string, StoredBitmap>();
++
++  private constructor(
++    private readonly app: App,
++    private readonly drawingPath: string,
++    private readonly stored: StoredDrawing | undefined,
++  ) {}
++
++  private static prefetched: {
++    drawingPath: string;
++    sizes: Promise<BitmapSizes>;
++  } | null = null;
++
++  /** Starts reading before the drawing itself, while the main thread is still free. */
++  static prefetch(app: App, drawingPath: string): void {
++    const sizes = BitmapSizes.read(app, drawingPath);
++    BitmapSizes.prefetched = { drawingPath, sizes };
++  }
++
++  static recall(app: App, drawingPath: string): Promise<BitmapSizes> {
++    const { prefetched } = BitmapSizes;
++    BitmapSizes.prefetched = null;
++    return prefetched?.drawingPath === drawingPath
++      ? prefetched.sizes
++      : BitmapSizes.read(app, drawingPath);
++  }
++
++  private static async read(
++    app: App,
++    drawingPath: string,
++  ): Promise<BitmapSizes> {
++    const stored = await openStore(app, "readonly")
++      .then((store): Promise<StoredDrawing | undefined> =>
++        settled(store.get(drawingPath)),
++      )
++      .catch((): undefined => undefined);
++    return new BitmapSizes(app, drawingPath, stored);
++  }
++
++  get(file: TFile): MeasuredBitmap | null {
++    const known = this.stored?.bitmaps.get(file.path);
++    if (
++      known?.mtime !== file.stat.mtime ||
++      known.byteLength !== file.stat.size
++    ) {
++      return null;
++    }
++    return known;
++  }
++
++  set(file: TFile, { signature, size }: MeasuredBitmap): void {
++    this.measured.set(file.path, {
++      signature,
++      size,
++      mtime: file.stat.mtime,
++      byteLength: file.stat.size,
++    });
++  }
++
++  /** Saves what was measured, for the files that the drawing still uses. */
++  async remember(paths: ReadonlySet<string>): Promise<void> {
++    const { stored, measured } = this;
++    if (
++      measured.size === 0 &&
++      (!stored || Date.now() - stored.used < LIFETIME_MS / 10)
++    ) {
++      return;
++    }
++    const bitmaps = new Map(
++      [...(stored?.bitmaps ?? []), ...measured].filter(([path]) =>
++        paths.has(path),
++      ),
++    );
++    try {
++      const store = await openStore(this.app, "readwrite");
++      store.put({ bitmaps, used: Date.now() }, this.drawingPath);
++      const cursor = store.openCursor();
++      cursor.onsuccess = () => {
++        const entry = cursor.result;
++        if (!entry) {
++          return;
++        }
++        if (Date.now() - (entry.value as StoredDrawing).used > LIFETIME_MS) {
++          entry.delete();
++        }
++        entry.continue();
++      };
++    } catch (error: unknown) {
++      errorlog({ where: "BitmapSizes.remember", error });
++    }
++  }
++}
+diff --git a/src/shared/EmbeddedFileLoader.ts b/src/shared/EmbeddedFileLoader.ts
+index b4dc0d1c..88ddae9c 100644
+--- a/src/shared/EmbeddedFileLoader.ts
++++ b/src/shared/EmbeddedFileLoader.ts
+@@ -1,6 +1,13 @@
+ //https://stackoverflow.com/questions/2068344/how-do-i-get-a-youtube-video-thumbnail-from-the-youtube-api
+ //https://img.youtube.com/vi/uZz5MgzWXiM/maxresdefault.jpg
+ 
++import { BitmapSizes, type MeasuredBitmap } from "./BitmapSizes";
++import {
++  BitmapContent,
++  readBitmapHead,
++  shareDataURL,
++  withBitmapContent,
++} from "./BitmapContent";
+ import type {
+   ExcalidrawElement,
+   ExcalidrawImageElement,
+@@ -114,8 +121,8 @@ export interface EmbeddedFilesDataSource {
+ export interface EmbeddedFileExportState {
+   readonly filePath: string | null;
+   readonly isSVGwithBitmap: boolean;
+-  readonly img: string;
+-  readonly imgInverted: string;
++  readonly img: string | BitmapContent;
++  readonly imgInverted: string | BitmapContent;
+   readonly mtime: number;
+   readonly mimeType: MimeType;
+   readonly size: Size;
+@@ -142,7 +149,19 @@ const markdownRendererRecursionWatcthdog = new Set<TFile>();
+ 
+ type CacheValidationMode = "validated" | "stale-first";
+ const SCENE_FILE_LOAD_STALL_TIMEOUT_MS = 30_000;
+-const SCENE_FILE_PROGRESSIVE_BATCH_SIZE = 8;
++// Only the start of a bitmap is read, so these need not share the limit meant for
++// generated PDF, SVG and markdown renders. Each one mostly waits for the disk.
++const SCENE_BITMAP_LOAD_CONCURRENCY = 256;
++const BITMAP_EXTENSIONS = new Set([
++  "jpg",
++  "jpeg",
++  "jfif",
++  "png",
++  "webp",
++  "avif",
++  "bmp",
++  "gif",
++]);
+ 
+ export type EmbeddedFilesLoaderTerminalState =
+   | "idle"
+@@ -171,6 +190,7 @@ type LoadImageOptions = {
+   markdownTransclusionRender?: MarkdownImageRenderSettings;
+   fileId?: FileId;
+   pdfScale?: number;
++  bitmapSizes?: BitmapSizes;
+ };
+ 
+ type MarkdownRenderOverrides = {
+@@ -504,8 +524,8 @@ const replaceSVGColors = (
+ export class EmbeddedFile {
+   public file: TFile = null;
+   public isSVGwithBitmap: boolean = false;
+-  private img: string = ""; //base64
+-  private imgInverted: string = ""; //base64
++  private img: string | BitmapContent = ""; //base64
++  private imgInverted: string | BitmapContent = ""; //base64
+   public mtime: number = 0; //modified time of the image
+   private plugin: ExcalidrawPlugin;
+   public mimeType: MimeType = "application/octet-stream";
+@@ -692,6 +712,14 @@ export class EmbeddedFile {
+     return this.mtime !== this.file.stat.mtime;
+   }
+ 
++  public isChangedBitmap(file: TFile): boolean {
++    return (
++      this.file === file &&
++      this.img instanceof BitmapContent &&
++      this.fileChanged()
++    );
++  }
++
+   public setImage({
+     imgBase64,
+     mimeType,
+@@ -701,7 +729,7 @@ export class EmbeddedFile {
+     pdfPageViewProps,
+     renderScale,
+   }: {
+-    imgBase64: string;
++    imgBase64: string | BitmapContent;
+     mimeType: MimeType;
+     size: Size;
+     isDark: boolean;
+@@ -769,14 +797,15 @@ export class EmbeddedFile {
+     return this.img !== "";
+   }
+ 
+-  public getImage(isDark: boolean) {
++  public getImage(isDark: boolean): string {
+     if (!this.file && !this.isHyperLink && !this.isLocalLink) {
+       return "";
+     }
+-    if (this.hasSeparateDarkAndLightVersion && isDark) {
+-      return this.imgInverted;
+-    }
+-    return this.img; //images that are not SVGwithBitmap, only the light string is stored, since inverted and non-inverted are ===
++    const image =
++      this.hasSeparateDarkAndLightVersion && isDark
++        ? this.imgInverted
++        : this.img;
++    return typeof image === "string" ? image : image.dataURL; //images that are not SVGwithBitmap, only the light string is stored, since inverted and non-inverted are ===
+   }
+ 
+   /**
+@@ -1201,14 +1230,45 @@ export class EmbeddedFilesLoader {
+       ) {
+         return null;
+       }
++      const imported =
++        inFile instanceof EmbeddedFile ? null : getImportedBitmap(inFile);
++      // Taken before the bytes, so that it can never name a newer file than theirs.
++      const resourceURL =
++        file && !isHyperLink && !isLocalLink
++          ? app.vault.getResourcePath(file)
++          : null;
++      const mayReadHead =
++        DEVICE.isDesktop &&
++        !!resourceURL &&
++        !isPDF &&
++        !isExcalidrawFile &&
++        BITMAP_EXTENSIONS.has(file.extension.toLowerCase());
++      let bitmap: MeasuredBitmap | null = mayReadHead
++        ? options?.bitmapSizes?.get(file)
++        : null;
++      if (mayReadHead && !bitmap) {
++        const head = imported
++          ? new Uint8Array(imported.content)
++          : await readBitmapHead(app, file);
++        if (head) {
++          bitmap = {
++            signature: String.fromCharCode(...head.subarray(0, 12)),
++            size: readBitmapSize(head) ?? (await getImageSize(resourceURL)),
++          };
++          if (bitmap.size.width > 0) {
++            options?.bitmapSizes?.set(file, bitmap);
++          }
++        }
++      }
++      // Only an unknown image is read in full here, to derive its ID.
+       const ab =
+-        isHyperLink || isPDF || isExcalidrawFile
++        isHyperLink || isPDF || isExcalidrawFile || (bitmap && options?.fileId)
+           ? null
+           : isLocalLink
+             ? await readLocalFileBinary(
+                 this.getLocalPath((inFile as EmbeddedFile).hyperlink),
+               )
+-            : await app.vault.readBinary(file);
++            : (imported?.content ?? (await readVaultBitmap(app, file)));
+       if (this.terminate) {
+         return null;
+       }
+@@ -1278,7 +1338,7 @@ export class EmbeddedFilesLoader {
+                 file,
+                 inFile instanceof EmbeddedFile ? inFile.colorMap : null,
+               )
+-            : file?.extension === "md"
++            : file?.extension === "md" || bitmap
+               ? null
+               : await getDataURL(ab, mimeType)));
+       let renderedMarkdownSize: Size | null = null;
+@@ -1286,7 +1346,7 @@ export class EmbeddedFilesLoader {
+         return null;
+       }
+ 
+-      if (!isHyperLink && !dataURL && !isLocalLink) {
++      if (!isHyperLink && !dataURL && !isLocalLink && !bitmap) {
+         markdownRendererRecursionWatcthdog.add(file);
+         try {
+           const markdownTransclusionRender =
+@@ -1322,6 +1382,7 @@ export class EmbeddedFilesLoader {
+         ? pdfSize
+         : (excalidrawSize ??
+           renderedMarkdownSize ??
++          bitmap?.size ??
+           (await getImageSize(dataURL)));
+ 
+       if (this.terminate) {
+@@ -1330,6 +1391,7 @@ export class EmbeddedFilesLoader {
+ 
+       const generatedFileId =
+         options?.fileId ??
++        (await imported?.fileId) ??
+         (await generateIdFromFile(
+           isHyperLink || isPDF || isExcalidrawFile
+             ? new TextEncoder().encode(dataURL).buffer
+@@ -1341,10 +1403,9 @@ export class EmbeddedFilesLoader {
+       const loadedFromCache = isExcalidrawFile
+         ? excalidrawLoadedFromCache
+         : pdfLoadedFromCache;
+-      return {
++      const image = {
+         mimeType,
+         fileId: generatedFileId,
+-        dataURL,
+         created: isHyperLink || isLocalLink ? 0 : file.stat.mtime,
+         loadedFromCache,
+         hasSVGwithBitmap,
+@@ -1352,6 +1413,12 @@ export class EmbeddedFilesLoader {
+         pdfPageViewProps,
+         renderScale: pdfRenderScale,
+       };
++      return bitmap
++        ? withBitmapContent(
++            image,
++            new BitmapContent(app, file, mimeType, bitmap.signature, size),
++          )
++        : { ...image, dataURL };
+     } catch (error: unknown) {
+       errorlog({
+         where: "EmbeddedFileLoader._getObsidianImage",
+@@ -1431,6 +1498,10 @@ export class EmbeddedFilesLoader {
+       return;
+     }
+     const entries = Array.from(excalidrawData.getFileEntries());
++    const bitmapSizes =
++      entries.length > 0 && excalidrawData.file
++        ? await BitmapSizes.recall(this.plugin.app, excalidrawData.file.path)
++        : undefined;
+     if (prioritizedFileIds?.size) {
+       entries.sort(
+         ([fileIdA], [fileIdB]) =>
+@@ -1546,6 +1617,51 @@ export class EmbeddedFilesLoader {
+       return { customData, render };
+     };
+ 
++    /** Does at once what the load tasks do, for bitmaps that need not be read. */
++    const publishKnownBitmap = ([
++      id,
++      embeddedFile,
++    ]: (typeof entries)[number]): boolean => {
++      const { file } = embeddedFile;
++      const known =
++        DEVICE.isDesktop &&
++        file &&
++        IMAGE_TYPES.contains(file.extension) &&
++        !forceReloadFileIDs?.has(id) &&
++        !markdownImageFileIds.has(id) &&
++        (!fileIDWhiteList || fileIDWhiteList.has(id)) &&
++        !embeddedFile.isLoaded(this.isDark, pdfScale)
++          ? bitmapSizes?.get(file)
++          : null;
++      if (!known) {
++        return false;
++      }
++      const mimeType = getMimeType(file.extension);
++      files[batch].push(
++        withBitmapContent(
++          {
++            mimeType,
++            id,
++            created: file.stat.mtime,
++            loadedFromCache: false,
++            size: known.size,
++            hasSVGwithBitmap: false,
++            shouldScale: embeddedFile.shouldScale(),
++            pdfPageViewProps: null,
++            renderScale: null,
++          },
++          new BitmapContent(
++            this.plugin.app,
++            file,
++            mimeType,
++            known.signature,
++            known.size,
++          ),
++        ),
++      );
++      return true;
++    };
++
+     function* loadIterator(
+       loader: EmbeddedFilesLoader,
+       embeddedEntries: typeof entries = entries,
+@@ -1599,6 +1715,7 @@ export class EmbeddedFilesLoader {
+                 cacheValidation,
+                 bypassCache: shouldForceReload,
+                 fileId: id,
++                bitmapSizes,
+                 deferUncachedExcalidraw,
+                 onExcalidrawGenerationDeferred: () => {
+                   excalidrawGenerationDeferred = true;
+@@ -1620,18 +1737,20 @@ export class EmbeddedFilesLoader {
+               }
+ 
+               if (data) {
+-                const fileData: FileData = {
+-                  mimeType: data.mimeType,
+-                  id,
+-                  dataURL: data.dataURL,
+-                  created: data.created,
+-                  loadedFromCache: data.loadedFromCache,
+-                  size: data.size,
+-                  hasSVGwithBitmap: data.hasSVGwithBitmap,
+-                  shouldScale: embeddedFile.shouldScale(),
+-                  pdfPageViewProps: data.pdfPageViewProps,
+-                  renderScale: data.renderScale,
+-                };
++                const fileData: FileData = shareDataURL(
++                  {
++                    mimeType: data.mimeType,
++                    id,
++                    created: data.created,
++                    loadedFromCache: data.loadedFromCache,
++                    size: data.size,
++                    hasSVGwithBitmap: data.hasSVGwithBitmap,
++                    shouldScale: embeddedFile.shouldScale(),
++                    pdfPageViewProps: data.pdfPageViewProps,
++                    renderScale: data.renderScale,
++                  },
++                  data,
++                );
+                 files[batch].push(fileData);
+               }
+             } else if (
+@@ -1938,10 +2057,7 @@ export class EmbeddedFilesLoader {
+ 
+     let progressivePaintPromise: Promise<void> | null = null;
+     const flushProgressiveBatch = (): boolean => {
+-      if (
+-        !waitForRender ||
+-        files[batch].length <= SCENE_FILE_PROGRESSIVE_BATCH_SIZE
+-      ) {
++      if (!waitForRender || files[batch].length === 0) {
+         return false;
+       }
+ 
+@@ -1952,8 +2068,9 @@ export class EmbeddedFilesLoader {
+             Number(prioritizedFileIds.has(fileA.id)),
+         );
+       }
++      // Publishing costs a pass over the whole scene, so publish all that is ready.
+       const batchFiles = files[batch]
+-        .splice(0, SCENE_FILE_PROGRESSIVE_BATCH_SIZE)
++        .splice(0)
+         .filter((f) => emitPolicy === "all" || !f.loadedFromCache);
+       if (batchFiles.length === 0) {
+         return false;
+@@ -2017,9 +2134,42 @@ export class EmbeddedFilesLoader {
+     try {
+       const concurency =
+         validationConcurrency ?? this.plugin.settings.renderingConcurrency;
+-      const iterator = loadIterator(this, entries, true, true);
++      // Bitmaps first: they only have to be looked up. Entries are already in order
++      // of priority.
++      const isBitmap = ([, embeddedFile]: (typeof entries)[number]) =>
++        !embeddedFile?.isHyperLink &&
++        !embeddedFile?.isLocalLink &&
++        BITMAP_EXTENSIONS.has(
++          embeddedFile?.file?.extension?.toLowerCase() ?? "",
++        );
++      const unknownBitmaps = entries.filter(
++        (entry) => isBitmap(entry) && !publishKnownBitmap(entry),
++      );
++      flushProgressiveBatch();
++      await runLoadPool(
++        loadIterator(this, unknownBitmaps, true, false),
++        Math.max(
++          concurency,
++          validationConcurrency ?? SCENE_BITMAP_LOAD_CONCURRENCY,
++        ),
++      );
+       if (!this.terminate) {
+-        await runLoadPool(iterator, concurency);
++        // Nothing else has to be ready for these to be shown.
++        flushProgressiveBatch();
++        if (depth === 0) {
++          void bitmapSizes?.remember(
++            new Set(entries.map(([, { file }]) => file?.path)),
++          );
++        }
++        await runLoadPool(
++          loadIterator(
++            this,
++            entries.filter((entry) => !isBitmap(entry)),
++            true,
++            true,
++          ),
++          concurency,
++        );
+       }
+ 
+       if (this.terminate) {
+@@ -3057,6 +3207,250 @@ const scopeAndInlineMathJaxCSS = (
+ 
+ // ─────────────────────────────────────────────────────────────────────────────
+ 
++/**
++ * Whether EXIF data swaps width and height, or null when the browser may also
++ * scale the image: it does if the stated resolution and pixel size call for it.
++ */
++const readExifRotation = (
++  exif: DataView,
++  stored: Size,
++): { swapped: boolean } | null => {
++  try {
++    const little = exif.getUint16(0) === 0x4949;
++    const u16 = (at: number) => exif.getUint16(at, little);
++    const u32 = (at: number) => exif.getUint32(at, little);
++    const read = (directory: number, tag: number): number | null => {
++      for (let i = 0; i < u16(directory); i++) {
++        const at = directory + 2 + i * 12;
++        if (u16(at) === tag) {
++          return u16(at + 2) === 3 ? u16(at + 8) : u32(at + 8);
++        }
++      }
++      return null;
++    };
++    const main = u32(4);
++    const orientation = read(main, 0x0112) ?? 1;
++    const details = read(main, 0x8769);
++    const width = details && read(details, 0xa002);
++    const height = details && read(details, 0xa003);
++    const stated = width && height;
++    if (stated && (width !== stored.width || height !== stored.height)) {
++      return null;
++    }
++    return { swapped: orientation >= 5 && orientation <= 8 };
++  } catch {
++    return null; // damaged, or longer than what was read
++  }
++};
++
++/**
++ * The displayed size of a PNG, JPEG, WebP or GIF, as an <img> would report it, or
++ * null when the header leaves any doubt and the browser should decide. `bytes` may
++ * be only the start of the file.
++ */
++export const readBitmapSize = (bytes: Uint8Array): Size | null => {
++  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
++  const text = (at: number, length: number) =>
++    String.fromCharCode(...bytes.subarray(at, at + length));
++  const valid = (width: number, height: number) =>
++    width > 0 && height > 0 ? { width, height } : null;
++  if (bytes.length < 32) {
++    return null;
++  }
++  if (/^GIF8[79]a/.test(text(0, 6))) {
++    const width = view.getUint16(6, true);
++    const height = view.getUint16(8, true);
++    // The browser enlarges a GIF whose first frame does not fit, so find that one.
++    let at = 13 + (bytes[10] & 0x80 ? 3 << ((bytes[10] & 7) + 1) : 0);
++    while (bytes[at] === 0x21) {
++      for (at += 2; bytes[at]; at += bytes[at] + 1);
++      at++;
++    }
++    return bytes[at] === 0x2c &&
++      at + 9 < bytes.length &&
++      view.getUint16(at + 1, true) + view.getUint16(at + 5, true) <= width &&
++      view.getUint16(at + 3, true) + view.getUint16(at + 7, true) <= height
++      ? valid(width, height)
++      : null;
++  }
++  if (view.getUint32(0) === 0x89504e47) {
++    // An eXIf chunk may rotate the image, and it can sit anywhere before IEND.
++    for (let at = 8; at + 12 <= bytes.length; at += 12 + view.getUint32(at)) {
++      const type = text(at + 4, 4);
++      if (type === "IDAT") {
++        return text(12, 4) === "IHDR"
++          ? valid(view.getUint32(16), view.getUint32(20))
++          : null;
++      }
++      if (type === "eXIf") {
++        return null;
++      }
++    }
++    return null;
++  }
++  if (text(0, 4) === "RIFF" && text(8, 4) === "WEBP") {
++    const type = text(12, 4);
++    if (type === "VP8X") {
++      // bit 3 announces EXIF, which may rotate the image
++      return bytes[20] & 0x08
++        ? null
++        : valid(
++            1 + (view.getUint32(24, true) & 0xffffff),
++            1 + ((view.getUint32(26, true) >>> 8) & 0xffffff),
++          );
++    }
++    if (type === "VP8L" && bytes[20] === 0x2f) {
++      const bits = view.getUint32(21, true);
++      return valid((bits & 0x3fff) + 1, ((bits >>> 14) & 0x3fff) + 1);
++    }
++    if (type === "VP8 " && view.getUint32(23) >>> 8 === 0x9d012a) {
++      return valid(
++        view.getUint16(26, true) & 0x3fff,
++        view.getUint16(28, true) & 0x3fff,
++      );
++    }
++    return null;
++  }
++  if (view.getUint16(0) !== 0xffd8) {
++    return null;
++  }
++  let exif: DataView | null = null;
++  for (let at = 2; at + 10 < bytes.length; ) {
++    if (bytes[at] !== 0xff) {
++      return null;
++    }
++    const marker = bytes[at + 1];
++    if (marker === 0xff) {
++      at++;
++      continue;
++    }
++    const length = view.getUint16(at + 2);
++    if (marker === 0xe1 && text(at + 4, 4) === "Exif") {
++      if (exif) {
++        return null;
++      }
++      const start = bytes.byteOffset + at + 10;
++      exif = new DataView(
++        bytes.buffer,
++        start,
++        Math.max(
++          0,
++          Math.min(length - 8, bytes.byteOffset + bytes.byteLength - start),
++        ),
++      );
++    }
++    if (
++      marker >= 0xc0 &&
++      marker <= 0xcf &&
++      ![0xc4, 0xc8, 0xcc].includes(marker)
++    ) {
++      const stored = {
++        width: view.getUint16(at + 7),
++        height: view.getUint16(at + 5),
++      };
++      const rotation = exif
++        ? readExifRotation(exif, stored)
++        : { swapped: false };
++      return (
++        rotation &&
++        (rotation.swapped
++          ? valid(stored.height, stored.width)
++          : valid(stored.width, stored.height))
++      );
++    }
++    if (marker === 0xda || length < 2) {
++      return null;
++    }
++    at += 2 + length;
++  }
++  return null;
++};
++
++/** The bytes of a dropped bitmap and the ID that Excalidraw derives from them. */
++export interface ImportedBitmap {
++  content: ArrayBuffer;
++  fileId: Promise<FileId>;
++}
++
++const importedBitmaps = new WeakMap<
++  TFile,
++  ImportedBitmap & { mtime: number }
++>();
++
++/** Identifies a dropped bitmap while it is still being written to the vault. */
++export const prepareImportedBitmap = (
++  content: ArrayBuffer,
++  filename: string,
++): ImportedBitmap | null => {
++  const extension = filename.slice(filename.lastIndexOf(".") + 1);
++  return BITMAP_EXTENSIONS.has(extension.toLowerCase())
++    ? { content, fileId: generateIdFromFile(content) }
++    : null;
++};
++
++/** Loads of `file` during `task` use its imported bytes instead of the disk. */
++export const withImportedBitmap = async (
++  file: TFile,
++  bitmap: ImportedBitmap | null,
++  task: () => Promise<void>,
++): Promise<void> => {
++  if (bitmap) {
++    importedBitmaps.set(file, { ...bitmap, mtime: file.stat.mtime });
++  }
++  try {
++    await task();
++  } finally {
++    importedBitmaps.delete(file);
++  }
++};
++
++/** Null once the file has changed: another plugin may convert new images. */
++const getImportedBitmap = (file: TFile): ImportedBitmap | null => {
++  const bitmap = importedBitmaps.get(file);
++  return bitmap?.mtime === file.stat.mtime &&
++    bitmap.content.byteLength === file.stat.size
++    ? bitmap
++    : null;
++};
++
++/**
++ * `vault.readBinary` runs every file operation of the vault through one queue, so
++ * thousands of images load strictly one after another however many are requested.
++ * Bitmaps are read directly instead. The queue also keeps reads and writes of one
++ * file apart, so anything but the size the vault has on record is read again there.
++ */
++const readVaultBitmap = async (app: App, file: TFile): Promise<ArrayBuffer> => {
++  const adapter = app.vault.adapter as unknown as {
++    fsPromises?: { readFile?(path: string): Promise<Uint8Array> };
++    getFullPath?(path: string): string;
++  };
++  if (
++    DEVICE.isDesktop &&
++    adapter.fsPromises?.readFile &&
++    adapter.getFullPath &&
++    BITMAP_EXTENSIONS.has(file.extension.toLowerCase())
++  ) {
++    try {
++      const data = await adapter.fsPromises.readFile(
++        adapter.getFullPath(file.path),
++      );
++      if (data.byteLength === file.stat.size) {
++        return strictArrayBuffer(
++          data.byteOffset === 0 && data.byteLength === data.buffer.byteLength
++            ? data.buffer
++            : data.buffer.slice(
++                data.byteOffset,
++                data.byteOffset + data.byteLength,
++              ),
++        );
++      }
++    } catch {
++      // missing or locked: let the vault decide
++    }
++  }
++  return app.vault.readBinary(file);
++};
++
+ const getSVGData = async (
+   app: App,
+   file: TFile,
+diff --git a/src/shared/ExcalidrawAutomate.ts b/src/shared/ExcalidrawAutomate.ts
+index 0616d654..f89eeb7e 100644
+--- a/src/shared/ExcalidrawAutomate.ts
++++ b/src/shared/ExcalidrawAutomate.ts
+@@ -1,3 +1,4 @@
++import { shareDataURL } from "./BitmapContent";
+ import type React from "react";
+ import ExcalidrawPlugin from "src/core/main";
+ import LZString from "lz-string";
+@@ -3017,10 +3018,9 @@ export class ExcalidrawAutomate {
+             imageFileForLoader.extension.toLowerCase() === "pdf"
+           ? (fileid() as FileId)
+           : image.fileId;
+-    this.imagesDict[fileId] = {
++    const imageInfo: Omit<ImageInfo, "dataURL"> = {
+       mimeType: image.mimeType,
+       id: fileId,
+-      dataURL: image.dataURL,
+       created: image.created,
+       isHyperLink: typeof imageFileForLoader === "string" && !isDataURL,
+       hyperlink:
+@@ -3041,6 +3041,7 @@ export class ExcalidrawAutomate {
+       colorMap,
+       pdfPageViewProps: image.pdfPageViewProps,
+     };
++    this.imagesDict[fileId] = shareDataURL(imageInfo, image);
+     if (
+       scale &&
+       Math.max(image.size.width, image.size.height) > MAX_IMAGE_SIZE
+diff --git a/src/shared/ExcalidrawData.ts b/src/shared/ExcalidrawData.ts
+index 9e94fd4c..97cf0f52 100644
+--- a/src/shared/ExcalidrawData.ts
++++ b/src/shared/ExcalidrawData.ts
+@@ -2387,6 +2387,17 @@ export class ExcalidrawData {
+     return this.embeddedDataRegistries.getFile(fileId);
+   }
+ 
++  /** Images that are read from `file` when needed, which has changed since. */
++  public getChangedBitmapIds(file: TFile): Set<FileId> {
++    const ids = new Set<FileId>();
++    for (const [id, embeddedFile] of this.getFileEntries()) {
++      if (embeddedFile.isChangedBitmap(file)) {
++        ids.add(id);
++      }
++    }
++    return ids;
++  }
++
+   public getFileEntries() {
+     return this.embeddedDataRegistries.getFileEntries();
+   }
+diff --git a/src/types/embeddedFileLoaderTypes.ts b/src/types/embeddedFileLoaderTypes.ts
+index f9e11964..df8f1aea 100644
+--- a/src/types/embeddedFileLoaderTypes.ts
++++ b/src/types/embeddedFileLoaderTypes.ts
+@@ -4,6 +4,7 @@ import {
+   DataURL,
+ } from "@zsviczian/excalidraw/types/excalidraw/types";
+ import { ValueOf } from "../types/types";
++import type { BitmapFileData } from "src/shared/BitmapContent";
+ 
+ export const IMAGE_MIME_TYPES = {
+   svg: "image/svg+xml",
+@@ -18,10 +19,9 @@ export const IMAGE_MIME_TYPES = {
+   jfif: "image/jfif",
+ } as const;
+ 
+-export type ImgData = {
++export type ImgData = BitmapFileData & {
+   mimeType: MimeType;
+   fileId: FileId;
+-  dataURL: DataURL;
+   created: number;
+   loadedFromCache?: boolean;
+   hasSVGwithBitmap: boolean;
+@@ -34,7 +34,8 @@ export declare type MimeType =
+   | ValueOf<typeof IMAGE_MIME_TYPES>
+   | "application/octet-stream";
+ 
+-export type FileData = BinaryFileData & {
++export type FileData = BinaryFileData &
++  BitmapFileData & {
+   size: Size;
+   loadedFromCache?: boolean;
+   hasSVGwithBitmap: boolean;
+diff --git a/src/types/excalidrawAutomateTypes.ts b/src/types/excalidrawAutomateTypes.ts
+index 01eadaf3..1eec7155 100644
+--- a/src/types/excalidrawAutomateTypes.ts
++++ b/src/types/excalidrawAutomateTypes.ts
+@@ -1,3 +1,4 @@
++import { type BitmapContent } from "src/shared/BitmapContent";
+ import {
+   AppState,
+   DataURL,
+@@ -43,6 +44,7 @@ export type ImageInfo = {
+   mimeType: MimeType;
+   id: FileId;
+   dataURL: DataURL;
++  readonly content?: BitmapContent;
+   created: number;
+   isHyperLink?: boolean;
+   hyperlink?: string;
+diff --git a/src/utils/binaryFileBatch.ts b/src/utils/binaryFileBatch.ts
+new file mode 100644
+index 00000000..e3eb37ea
+--- /dev/null
++++ b/src/utils/binaryFileBatch.ts
+@@ -0,0 +1,118 @@
++import type { App, TFile, Vault } from "obsidian";
++
++/** The parts of Obsidian's desktop adapter that `Vault.createBinary` is made of. */
++interface QueuedFileAdapter {
++  queue<T>(task: () => Promise<T>): Promise<T>;
++  getRealPath(path: string): string;
++  getFullPath(path: string): string;
++  reconcileFileInternal(realPath: string, path: string): Promise<void>;
++  fsPromises: {
++    writeFile(
++      path: string,
++      data: Uint8Array,
++      options: { flag: string },
++    ): Promise<void>;
++  };
++}
++
++interface PendingFile {
++  path: string;
++  content: ArrayBuffer;
++  resolve: (file: TFile | null) => void;
++  reject: (error: unknown) => void;
++}
++
++interface WriteQueue {
++  files: PendingFile[];
++  /** Places held in the vault's queue that have not come up yet. */
++  slots: number;
++}
++
++/** Lets saves and other vault operations in between during a large import. */
++const MAX_FILES_PER_SLOT = 128;
++/** Enough to keep the file system busy between turns on the main thread. */
++const WRITE_CONCURRENCY = 48;
++const writeQueues = new WeakMap<Vault, WriteQueue>();
++
++const getQueuedAdapter = (vault: Vault): QueuedFileAdapter | null => {
++  const adapter = vault.adapter as unknown as Partial<QueuedFileAdapter>;
++  return typeof adapter.queue === "function" &&
++    typeof adapter.getRealPath === "function" &&
++    typeof adapter.getFullPath === "function" &&
++    typeof adapter.reconcileFileInternal === "function" &&
++    typeof adapter.fsPromises?.writeFile === "function"
++    ? (adapter as QueuedFileAdapter)
++    : null;
++};
++
++const writePendingFiles = async (
++  vault: Vault,
++  adapter: QueuedFileAdapter,
++  queue: WriteQueue,
++): Promise<void> => {
++  queue.slots--;
++  const files = queue.files.splice(0, MAX_FILES_PER_SLOT);
++  const reconcile = (path: string) =>
++    adapter.reconcileFileInternal(adapter.getRealPath(path), path);
++  const failed: { file: PendingFile; error: unknown }[] = [];
++  let next = 0;
++  const writeNext = async (): Promise<void> => {
++    while (next < files.length) {
++      const file = files[next++];
++      try {
++        await adapter.fsPromises.writeFile(
++          adapter.getFullPath(file.path),
++          new Uint8Array(file.content),
++          { flag: "wx" },
++        );
++        // The vault must not see a file before its content is complete.
++        await reconcile(file.path);
++        file.resolve(vault.getFileByPath(file.path));
++      } catch (error: unknown) {
++        failed.push({ file, error });
++      }
++    }
++  };
++  await Promise.all(Array.from({ length: WRITE_CONCURRENCY }, writeNext));
++  // The path may be taken by another file of this group, so this waits for all.
++  for (const { file, error } of failed) {
++    await reconcile(file.path).catch(() => {});
++    file.reject(error);
++  }
++};
++
++/**
++ * `Vault.createBinary` for many files at once. The vault runs one file operation
++ * at a time and lists the whole folder for each new file, so a large import would
++ * wait on every file in turn. Files that are ready together share one place in that
++ * queue instead: still apart from every other operation, never overwriting a file.
++ */
++export const createVaultBinary = async (
++  app: App,
++  path: string,
++  content: ArrayBuffer,
++): Promise<TFile> => {
++  const { vault } = app;
++  const adapter = getQueuedAdapter(vault);
++  if (!adapter) {
++    return await vault.createBinary(path, content);
++  }
++  (vault as unknown as { checkPath?(path: string): void }).checkPath?.(path);
++  let queue = writeQueues.get(vault);
++  if (!queue) {
++    queue = { files: [], slots: 0 };
++    writeQueues.set(vault, queue);
++  }
++  const { files } = queue;
++  return await new Promise<TFile>((resolve, reject) => {
++    files.push({ path, content, resolve, reject });
++    // Each written file makes the folder watcher queue several checks, so places
++    // are taken as soon as they are needed rather than behind those checks.
++    if (files.length > queue.slots * MAX_FILES_PER_SLOT) {
++      queue.slots++;
++      adapter
++        .queue(() => writePendingFiles(vault, adapter, queue))
++        .catch(reject);
++    }
++  });
++};
+diff --git a/src/utils/customEmbeddableUtils.ts b/src/utils/customEmbeddableUtils.ts
+index 75ab8c52..7f140c21 100644
+--- a/src/utils/customEmbeddableUtils.ts
++++ b/src/utils/customEmbeddableUtils.ts
+@@ -9,7 +9,13 @@ import {
+   getContainerForDocument,
+   getParentOfClass,
+ } from "./obsidianUtils";
+-import { App, TFile, WorkspaceLeaf, WorkspaceSplit } from "obsidian";
++import {
++  App,
++  TFile,
++  Workspace,
++  WorkspaceLeaf,
++  WorkspaceSplit,
++} from "obsidian";
+ import type { LocalGraphView } from "src/types/types";
+ import { getLinkParts } from "./sceneDataUtils";
+ import ExcalidrawView from "src/view/ExcalidrawView";
+@@ -27,6 +33,7 @@ declare const mainDocument: Document;
+ export const createLeaf = (
+   view: ExcalidrawView,
+   doc: Document = view.ownerDocument,
++  settlingWorkspace?: Workspace,
+ ): { leaf: WorkspaceLeaf; rootSplit: WorkspaceSplit } => {
+   // Capture stable host objects. Embedded leaves can outlive the originating
+   // ExcalidrawView briefly while Obsidian changes that leaf's view type. The
+@@ -35,7 +42,7 @@ export const createLeaf = (
+   const plugin = view.plugin;
+   const rootSplit: WorkspaceSplit =
+     new (WorkspaceSplit as ConstructableWorkspaceSplit)(
+-      app.workspace,
++      settlingWorkspace ?? app.workspace,
+       "vertical",
+     );
+   rootSplit.getRoot = () =>
+@@ -46,6 +53,19 @@ export const createLeaf = (
+     height: "100%",
+     borderRadius: "var(--embeddable-radius)",
+   });
++  if (settlingWorkspace) {
++    // As createLeafInParent does, except for making this the active leaf. That
++    // looks for the leaf to name the window after, which lays out the whole page.
++    const leaf = new (WorkspaceLeaf as unknown as new (
++      app: App,
++    ) => WorkspaceLeaf)(app);
++    (
++      rootSplit as unknown as {
++        insertChild(index: number, child: WorkspaceLeaf): void;
++      }
++    ).insertChild(0, leaf);
++    return { leaf, rootSplit };
++  }
+   plugin.setDebounceActiveLeafChangeHandler();
+   return {
+     leaf: app.workspace.createLeafInParent(rootSplit, 0),
+@@ -53,6 +73,51 @@ export const createLeaf = (
+   };
+ };
+ 
++type WithWorkspace = { workspace: Workspace };
++let settlingLeaves = 0;
++
++/**
++ * As `createLeaf`, but holds back the layout updates this leaf asks for until
++ * `settle` is called, then requests one for all embeds that were settling. The
++ * leaf does not become the active one either.
++ *
++ * The split is detached, yet inserting its leaf and opening a file in it each make
++ * Obsidian lay out the whole window again. Mounting a hundred embeds that way
++ * blocks a Board for seconds. Only this leaf's own requests are held back.
++ */
++export const createSettlingLeaf = (
++  view: ExcalidrawView,
++): ReturnType<typeof createLeaf> & { settle: () => void } => {
++  const { workspace } = view.app;
++  const quiet = new Proxy(workspace, {
++    get: (target, property) =>
++      property === "onLayoutChange"
++        ? () => {}
++        : (Reflect.get(target, property) as unknown),
++  });
++  const { leaf, rootSplit } = createLeaf(view, view.ownerDocument, quiet);
++  const owners = [leaf, rootSplit] as unknown as WithWorkspace[];
++  owners.forEach((owner) => (owner.workspace = quiet));
++  settlingLeaves++;
++  let settled = false;
++  return {
++    leaf,
++    rootSplit,
++    settle: () => {
++      if (settled) {
++        return;
++      }
++      settled = true;
++      owners.forEach((owner) => (owner.workspace = workspace));
++      if (--settlingLeaves === 0) {
++        (
++          workspace as unknown as { onLayoutChange?: () => void }
++        ).onLayoutChange?.();
++      }
++    },
++  };
++};
++
+ export const useDefaultExcalidrawFrame = (
+   element: ExcalidrawEmbeddableElement,
+ ) => {
+diff --git a/src/utils/excalidrawAutomateUtils.ts b/src/utils/excalidrawAutomateUtils.ts
+index 30015f45..23b6c1cf 100644
+--- a/src/utils/excalidrawAutomateUtils.ts
++++ b/src/utils/excalidrawAutomateUtils.ts
+@@ -1,3 +1,4 @@
++import { isRemoteImage, shareDataURL } from "src/shared/BitmapContent";
+ import { ExcalidrawAutomate } from "src/shared/ExcalidrawAutomate";
+ import {
+   BinaryFileData,
+@@ -447,12 +448,10 @@ export async function getTemplate(
+             if (f.hasSVGwithBitmap) {
+               hasSVGwithBitmap = true;
+             }
+-            excalidrawData.scene.files[f.id] = {
+-              mimeType: f.mimeType,
+-              id: f.id,
+-              dataURL: f.dataURL,
+-              created: f.created,
+-            };
++            excalidrawData.scene.files[f.id] = shareDataURL(
++              { mimeType: f.mimeType, id: f.id, created: f.created },
++              f,
++            );
+           }
+           scene = scaleLoadedImage(excalidrawData.scene, fileArray).scene;
+         },
+@@ -541,7 +540,7 @@ export async function createPNG(
+   const files = imagesDict ?? {};
+   if (template?.files) {
+     Object.values(template.files).forEach((f: BinaryFileData) => {
+-      if (!f.dataURL.startsWith("http")) {
++      if (!isRemoteImage(f)) {
+         files[f.id as string] = f;
+       }
+     });
+diff --git a/src/utils/fileUtils.ts b/src/utils/fileUtils.ts
+index 5668428a..2ccfc183 100644
+--- a/src/utils/fileUtils.ts
++++ b/src/utils/fileUtils.ts
+@@ -25,6 +25,7 @@ import {
+   getAttachmentsFolderAndFilePath,
+   splitFolderAndFilename,
+ } from "./pathUtils";
++import { createVaultBinary } from "./binaryFileBatch";
+ import type ExcalidrawView from "src/view/ExcalidrawView";
+ import { IMAGE_MIME_TYPES, MimeType } from "src/types/embeddedFileLoaderTypes";
+ import type { PdfJsDocumentProxy } from "src/types/pdfJsTypes";
+@@ -847,7 +848,7 @@ export async function createOrOverwriteFile(
+       return file;
+     }
+     try {
+-      return await app.vault.createBinary(path, content);
++      return await createVaultBinary(app, path, content);
+     } catch (error: unknown) {
+       const racedFile = app.vault.getFileByPath(path);
+       if (!racedFile) {
+diff --git a/src/utils/utils.ts b/src/utils/utils.ts
+index b40e5344..f2579717 100644
+--- a/src/utils/utils.ts
++++ b/src/utils/utils.ts
+@@ -1,3 +1,4 @@
++import { isRemoteImage } from "src/shared/BitmapContent";
+ import { App, Notice, request, requestUrl, TFile } from "obsidian";
+ import { Random } from "roughjs/bin/math";
+ import {
+@@ -279,7 +280,7 @@ export function filterFiles(
+   const filteredFiles: Record<ExcalidrawElement["id"], BinaryFileData> = {};
+ 
+   Object.entries(files).forEach(([key, value]) => {
+-    if (!value.dataURL.startsWith("http")) {
++    if (!isRemoteImage(value)) {
+       filteredFiles[key] = value;
+     }
+   });
+diff --git a/src/view/ExcalidrawView.ts b/src/view/ExcalidrawView.ts
+index e542b3c5..91aeafba 100644
+--- a/src/view/ExcalidrawView.ts
++++ b/src/view/ExcalidrawView.ts
+@@ -1,3 +1,5 @@
++import { shareDataURL, type BitmapFileData } from "src/shared/BitmapContent";
++import { BitmapSizes } from "src/shared/BitmapSizes";
+ import {
+   Editor,
+   TextFileView,
+@@ -403,7 +405,7 @@ export const addFiles = async (
+       const embeddedFile = view.excalidrawData.getFile(f.id);
+ 
+       embeddedFile.setImage({
+-        imgBase64: f.dataURL,
++        imgBase64: f.content ?? f.dataURL,
+         mimeType: f.mimeType,
+         size: f.size,
+         isDark: !!isDark,
+@@ -3026,6 +3028,9 @@ export default class ExcalidrawView
+     let completesWindowMigration = false;
+     let migrationLoadSucceeded = false;
+     let migrationAutoexportFilePath: string | null = null;
++    if (targetFile && this.textFileViewLoadedFile !== targetFile) {
++      BitmapSizes.prefetch(this.app, targetFile.path);
++    }
+     void (async () => {
+       await plugin.awaitInit();
+       if (!isCurrentLoad()) {
+@@ -4227,18 +4232,23 @@ export default class ExcalidrawView
+     ];
+ 
+     try {
+-      for (
+-        let offset = 0;
+-        offset < orderedFiles.length;
+-        offset += MIGRATION_BINARY_FILE_BATCH_SIZE
+-      ) {
++      let offset = 0;
++      while (offset < orderedFiles.length) {
+         if (!isCurrent()) {
+           return;
+         }
+-        const batch = orderedFiles.slice(
+-          offset,
+-          offset + MIGRATION_BINARY_FILE_BATCH_SIZE,
+-        );
++        // Images that load only when needed cost nothing here, so they share a batch.
++        let end = offset;
++        for (
++          let loading = 0;
++          end < orderedFiles.length &&
++          loading < MIGRATION_BINARY_FILE_BATCH_SIZE;
++          end++
++        ) {
++          loading += (orderedFiles[end] as BitmapFileData).content?.width ? 0 : 1;
++        }
++        const batch = orderedFiles.slice(offset, end);
++        offset = end;
+         const fileIds = batch.map((file) => file.id);
+         const skipSvgNormalization = new Set(
+           batch
+@@ -5202,12 +5212,16 @@ export default class ExcalidrawView
+     const files: BinaryFileData[] = [];
+     if (images && Object.keys(images).length > 0) {
+       Object.keys(images).forEach((k: FileId) => {
+-        files.push({
+-          mimeType: images[k].mimeType,
+-          id: images[k].id,
+-          dataURL: images[k].dataURL,
+-          created: images[k].created,
+-        });
++        files.push(
++          shareDataURL(
++            {
++              mimeType: images[k].mimeType,
++              id: images[k].id,
++              created: images[k].created,
++            },
++            images[k],
++          ),
++        );
+         if (images[k].file || images[k].isHyperLink) {
+           //|| images[k].isLocalLink but isLocalLink was never passed
+           const embeddedFile = new EmbeddedFile(
+@@ -5221,7 +5235,7 @@ export default class ExcalidrawView
+           );
+           const st: AppState = api.getAppState();
+           embeddedFile.setImage({
+-            imgBase64: images[k].dataURL,
++            imgBase64: images[k].content ?? images[k].dataURL,
+             mimeType: images[k].mimeType,
+             size: images[k].size,
+             isDark: st.theme === "dark",
+diff --git a/src/view/components/CustomEmbeddable.tsx b/src/view/components/CustomEmbeddable.tsx
+index 4a9b45f6..26f271b3 100644
+--- a/src/view/components/CustomEmbeddable.tsx
++++ b/src/view/components/CustomEmbeddable.tsx
+@@ -19,7 +19,7 @@ import {
+   processLinkText,
+   patchMobileView,
+   setFileToLocalGraph,
+-  createLeaf,
++  createSettlingLeaf,
+   predictViewType,
+ } from "src/utils/customEmbeddableUtils";
+ import { EmbeddableMDCustomProps } from "src/shared/Dialogs/EmbeddableSettings";
+@@ -886,13 +886,17 @@ function RenderObsidianView({
+         }
+       } else {
+         void (async () => {
+-          const { rootSplit, leaf } = createLeaf(view);
++          const { rootSplit, leaf, settle } = createSettlingLeaf(view);
+           leafRef.current.leaf = leaf;
+-          await leafRef.current.leaf.openFile(file, {
+-            active: false,
+-            state: { mode: "preview" },
+-            ...(subpath ? { eState: { subpath } } : {}),
+-          });
++          try {
++            await leafRef.current.leaf.openFile(file, {
++              active: false,
++              state: { mode: "preview" },
++              ...(subpath ? { eState: { subpath } } : {}),
++            });
++          } finally {
++            settle();
++          }
+           const viewType = leafRef.current.leaf.view?.getViewType();
+           viewTypeRef.current = viewType;
+           if (viewType === "canvas") {
+@@ -1484,6 +1488,12 @@ export const CustomEmbeddable: React.FC<{
+   const mdProps: EmbeddableMDCustomProps =
+     (element.customData?.mdProps as EmbeddableMDCustomProps) || null;
+   const selectedElementIds = Object.keys(appState.selectedElementIds);
++  // Each new --scene-zoom restyles everything inside the embed, so while a zoom
++  // gesture runs keep the last settled value; its end renders once more.
++  const sceneZoomRef = React.useRef(appState.zoom.value);
++  if (!(appState as { shouldCacheIgnoreZoom?: boolean }).shouldCacheIgnoreZoom) {
++    sceneZoomRef.current = appState.zoom.value;
++  }
+   return (
+     <div
+       id={`embed-${element.id}`}
+@@ -1518,7 +1528,7 @@ export const CustomEmbeddable: React.FC<{
+         selectedElementId={
+           selectedElementIds.length === 1 ? selectedElementIds[0] : null
+         }
+-        sceneZoom={appState.zoom.value}
++        sceneZoom={sceneZoomRef.current}
+       />
+     </div>
+   );
+diff --git a/src/view/managers/DropManager.ts b/src/view/managers/DropManager.ts
+index 63e9e62b..c952b282 100644
+--- a/src/view/managers/DropManager.ts
++++ b/src/view/managers/DropManager.ts
+@@ -47,6 +47,11 @@ import { setStyle } from "src/utils/styleUtils";
+ import { ObsidianDraggable } from "src/types/types";
+ import type React from "react";
+ import { insertMarkdownImage } from "src/shared/MarkdownImage";
++import {
++  ImportedBitmap,
++  prepareImportedBitmap,
++  withImportedBitmap,
++} from "src/shared/EmbeddedFileLoader";
+ 
+ /*
+ static getDropAction(event: DragEvent): string {
+@@ -544,15 +549,25 @@ export class DropManager {
+                       file = null;
+                     }
+                   }
+-                  file ??= await importFileToVault(
+-                    this.app,
+-                    droppedFilename,
+-                    fileToImport,
+-                    this.view.file,
+-                    this.view,
+-                  );
++                  let bitmap: ImportedBitmap | null = null;
++                  if (!file) {
++                    bitmap = prepareImportedBitmap(
++                      fileToImport,
++                      droppedFilename,
++                    );
++                    file = await importFileToVault(
++                      this.app,
++                      droppedFilename,
++                      fileToImport,
++                      this.view.file,
++                      this.view,
++                    );
++                  }
+                   if (IMAGE_TYPES.contains(extension)) {
+-                    await insertImportedFile(file);
++                    const importedFile = file;
++                    await withImportedBitmap(importedFile, bitmap, () =>
++                      insertImportedFile(importedFile),
++                    );
+                     return;
+                   }
+                   const modal = new UniversalInsertFileModal(
+diff --git a/src/view/managers/ViewFullscreenManager.ts b/src/view/managers/ViewFullscreenManager.ts
+index a01031bc..30c37c48 100644
+--- a/src/view/managers/ViewFullscreenManager.ts
++++ b/src/view/managers/ViewFullscreenManager.ts
+@@ -133,10 +133,11 @@ export class ViewFullscreenManager {
+ 
+   /** Returns whether this view's owning document contains fullscreen classes. */
+   public isFullscreen(): boolean {
+-    return Boolean(
+-      this.host.ownerDocument.body.querySelector(
+-        `.${FULLSCREEN_HIDDEN_CLASS}`,
+-      ),
++    // Runs on every render; this collection is cached until the DOM changes,
++    // where querySelector walks the whole document each time.
++    return (
++      this.host.ownerDocument.getElementsByClassName(FULLSCREEN_HIDDEN_CLASS)
++        .length > 0
+     );
+   }
+ 
+diff --git a/src/view/managers/saveSnapshot.ts b/src/view/managers/saveSnapshot.ts
+index 221e779c..ce11b85b 100644
+--- a/src/view/managers/saveSnapshot.ts
++++ b/src/view/managers/saveSnapshot.ts
+@@ -1,3 +1,4 @@
++import { cloneFileData } from "src/shared/BitmapContent";
+ import type {
+   AppState,
+   BinaryFiles,
+@@ -101,7 +102,7 @@ const cloneElementForSave = <T extends ExcalidrawElement>(element: T): T => {
+ 
+ const cloneBinaryFiles = (files: BinaryFiles): BinaryFiles =>
+   Object.fromEntries(
+-    Object.entries(files).map(([id, file]) => [id, { ...file }]),
++    Object.entries(files).map(([id, file]) => [id, cloneFileData(file)]),
+   );
+ 
+ const clonePreparedSaveExportData = (

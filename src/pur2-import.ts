@@ -1,4 +1,4 @@
-import { Modal, Notice, Setting, arrayBufferToBase64, base64ToArrayBuffer, type TFile, type WorkspaceLeaf } from "obsidian";
+import { Modal, Notice, Setting, arrayBufferToBase64, type TFile, type WorkspaceLeaf } from "obsidian";
 import type ExcalidrawPureRefPlugin from "../main";
 import { withBoardActivity } from "./board-activity";
 import { pickPureRefFileForDomWindow, readExternalFile } from "./electron";
@@ -7,6 +7,8 @@ import { readPureRefScene, transformPoint, type Point, type PureRefImage, type P
 import { centerPureRefImport } from "./pur-import-placement";
 import { pureRefImageMime, pureRefImageExtension } from "./pur-import-format";
 import { snapshotEmbeddableFile } from "./board-render";
+import { PngEncoder } from "./png-encoder";
+import { createVaultFiles, forEachLimited } from "./vault-file-batch";
 
 interface AutomateElement {
 	x: number;
@@ -101,10 +103,8 @@ async function decodeImageUrl(src: string): Promise<HTMLImageElement> {
 	return image;
 }
 
-function canvasPng(canvas: HTMLCanvasElement): Uint8Array {
-	const dataUrl = canvas.toDataURL("image/png");
-	return new Uint8Array(base64ToArrayBuffer(dataUrl.slice(dataUrl.indexOf(",") + 1)));
-}
+/** Placements in progress at once; each may hold a decoded image and a full-size canvas. */
+const RENDER_CONCURRENCY = 6;
 
 async function renderPlacement(
 	scene: PureRefScene,
@@ -112,6 +112,7 @@ async function renderPlacement(
 	imageItem: PureRefScene["imageItems"][number],
 	image: PureRefImage,
 	decode: () => Promise<HTMLImageElement | null>,
+	encoder: PngEncoder,
 ): Promise<RenderedPlacement> {
 	const mapSource = (point: Point) => chain(scene, item, transformPoint(imageItem.imageTransform, point));
 	const source = [mapSource({ x: 0, y: 0 }), mapSource({ x: image.width, y: 0 }),
@@ -148,7 +149,7 @@ async function renderPlacement(
 	ctx.transform((p1.x - p0.x) / image.width, (p1.y - p0.y) / image.width,
 		(p3.x - p0.x) / image.height, (p3.y - p0.y) / image.height, p0.x, p0.y);
 	ctx.drawImage(imageNode, 0, 0, image.width, image.height);
-	return { item, imageId: image.id, ...rect, data: canvasPng(canvas), format: "png" };
+	return { item, imageId: image.id, ...rect, data: await encoder.encode(canvas), format: "png" };
 }
 
 function noteText(html: string): string {
@@ -234,20 +235,23 @@ async function importScene(plugin: ExcalidrawPureRefPlugin, leaf: WorkspaceLeaf,
 	const created: TFile[] = [];
 	let commitAttempted = false;
 	try {
-		const saveOriginal = async (image: PureRefImage): Promise<TFile> => {
-			const attachmentPath = await plugin.app.fileManager.getAvailablePathForAttachment(
-				`${stem}-source-${image.id}.${pureRefImageExtension(image.format)}`, boardFile.path);
-			const file = await plugin.app.vault.createBinary(attachmentPath, image.data.slice().buffer);
-			originalFiles.set(image.id, file);
-			created.push(file);
-			return file;
+		// File names carry PureRef's own IDs, so no two of a group can want the same path.
+		const saveFiles = async (files: Array<{ id: number; name: string; data: Uint8Array }>, saved: Map<number, TFile>): Promise<void> => {
+			const entries: Array<{ path: string; data: Uint8Array }> = [];
+			for (const { name, data } of files) {
+				entries.push({ path: await plugin.app.fileManager.getAvailablePathForAttachment(name, boardFile.path), data });
+			}
+			await createVaultFiles(plugin.app, entries, (file, index) => {
+				created.push(file);
+				saved.set(files[index].id, file);
+			});
 		};
+		const saveOriginals = (images: PureRefImage[]) => saveFiles(images.map((image) =>
+			({ id: image.id, name: `${stem}-source-${image.id}.${pureRefImageExtension(image.format)}`, data: image.data })), originalFiles);
 		// Extended renderers read vault files, so stage their originals before
 		// baking transformed placements. All staged files share the rollback below.
 		const referencedImages = new Set(scene.imageItems.map((placed) => placed.imageId));
-		for (const image of scene.images) {
-			if (referencedImages.has(image.id) && !pureRefImageMime(image.format)) await saveOriginal(image);
-		}
+		await saveOriginals(scene.images.filter((image) => referencedImages.has(image.id) && !pureRefImageMime(image.format)));
 		const decoded = new Map<number, Promise<HTMLImageElement | null>>();
 		const decode = (image: PureRefImage): Promise<HTMLImageElement | null> => {
 			let pending = decoded.get(image.id);
@@ -260,23 +264,20 @@ async function importScene(plugin: ExcalidrawPureRefPlugin, leaf: WorkspaceLeaf,
 			}
 			return pending;
 		};
-		for (const placed of scene.imageItems) {
-			const image = imageById.get(placed.imageId)!;
-			placements.push(await renderPlacement(scene, itemById.get(placed.id)!, placed, image, () => decode(image)));
+		const encoder = new PngEncoder(RENDER_CONCURRENCY);
+		try {
+			await forEachLimited(scene.imageItems, RENDER_CONCURRENCY, async (placed, index) => {
+				const image = imageById.get(placed.imageId)!;
+				placements[index] = await renderPlacement(scene, itemById.get(placed.id)!, placed, image, () => decode(image), encoder);
+			});
+		} finally {
+			encoder.dispose();
 		}
 		const neededOriginals = new Set(placements.filter((placement) => !placement.data).map((placement) => placement.imageId));
-		for (const image of scene.images.filter((image) => neededOriginals.has(image.id))) {
-			if (!originalFiles.has(image.id)) await saveOriginal(image);
-		}
+		await saveOriginals(scene.images.filter((image) => neededOriginals.has(image.id) && !originalFiles.has(image.id)));
 		const flattenedFiles = new Map<number, TFile>();
-		for (const placement of placements) {
-			if (!placement.data) continue;
-			const attachmentPath = await plugin.app.fileManager.getAvailablePathForAttachment(
-				`${stem}-placement-${placement.item.id}.png`, boardFile.path);
-			const file = await plugin.app.vault.createBinary(attachmentPath, placement.data.slice().buffer);
-			flattenedFiles.set(placement.item.id, file);
-			created.push(file);
-		}
+		await saveFiles(placements.flatMap((placement) => placement.data
+			? [{ id: placement.item.id, name: `${stem}-placement-${placement.item.id}.png`, data: placement.data }] : []), flattenedFiles);
 		const ordered = [
 			...placements.map((placement) => ({ kind: "image" as const, item: placement.item, placement })),
 			...scene.notes.map((note) => ({ kind: "note" as const, item: itemById.get(note.id), note })),

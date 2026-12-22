@@ -48,10 +48,13 @@ export class GifPlayer {
 			try {
 				if (this.disposed) return;
 				if (index !== this.wanted) continue; // A newer scrub request owns the pixels.
-				this.canvas.width = image.displayWidth;
-				this.canvas.height = image.displayHeight;
+				const { displayWidth: width, displayHeight: height } = image;
+				// Setting even the same size discards the canvas and restyles the page.
+				if (this.canvas.width !== width) this.canvas.width = width;
+				if (this.canvas.height !== height) this.canvas.height = height;
 				const ctx = this.canvas.getContext("2d");
 				if (!ctx) throw new Error("Unable to create GIF frame canvas");
+				ctx.clearRect(0, 0, width, height);
 				ctx.drawImage(image as unknown as CanvasImageSource, 0, 0);
 				this.frame = index;
 				this.duration = image.duration && image.duration > 0 ? image.duration / 1000 : 100;

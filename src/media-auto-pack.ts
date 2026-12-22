@@ -2,8 +2,9 @@ import type { WorkspaceLeaf } from "obsidian";
 import { beginBoardActivity, paintBoardActivity } from "./board-activity";
 import type ExcalidrawPureRefPlugin from "../main";
 import { localLinkpath } from "./board-render";
-import { getSceneElementFile, isExcalidrawLeaf, optimalPackElementsById, readSceneElements, setSelection } from "./excalidraw-view";
+import { getExcalidrawApi, getSceneElementFile, isExcalidrawLeaf, optimalPackElementsById, readSceneElements, setSelection } from "./excalidraw-view";
 import { desanitizeAttachmentName } from "./popout-drop-bridge";
+import { SceneRevision } from "./scene-revision";
 import { attachPerLeafScanner, onEvent, type LeafScannerApi, type LeafScannerHandle } from "./leaf-scanner";
 import { importFileMatchesVaultPath } from "./import-file-match";
 import { convertMultiDropAnimatedImage } from "./multi-animated-drop";
@@ -77,6 +78,9 @@ interface PackState {
 	detachBoardSave: () => void;
 	detachImageBatch: () => void;
 	known: Set<string>;
+	revision: SceneRevision;
+	/** The last scan ran with no import waiting, so every element is accounted for. */
+	settled: boolean;
 	transactions: Transaction[];
 	pendingSaves: number;
 	pendingSyncs: number;
@@ -311,6 +315,12 @@ export function attachMediaAutoPack(plugin: ExcalidrawPureRefPlugin): () => void
 	};
 
 	const scan = (leaf: WorkspaceLeaf, state: PackState) => {
+		// Panning and zooming also land here. A waiting import must still look every
+		// time, because its file can register without changing an element.
+		const changed = state.revision.changed(getExcalidrawApi(leaf)?.getSceneElements?.() ?? []);
+		const idle = state.transactions.length === 0;
+		if (!changed && idle && state.settled) return;
+		state.settled = idle;
 		const elements = readSceneElements(leaf) ?? [];
 
 		// Some import paths (e.g. Excalidraw's native animated-image handling)
@@ -465,6 +475,8 @@ export function attachMediaAutoPack(plugin: ExcalidrawPureRefPlugin): () => void
 			detachBoardSave: () => {},
 			detachImageBatch: () => {},
 			known,
+			revision: new SceneRevision(),
+			settled: false,
 			transactions: [],
 			pendingSaves: 0,
 			pendingSyncs: 0,

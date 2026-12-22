@@ -45,8 +45,8 @@ still is a small canvas over the hidden image.
 The limit helps navigation less. An identical scripted pan and zoom, run twice
 each way with the plugin off and on (2026-12-21), cut decoding from about 15.7 to
 1.6 CPU-seconds and halved main-thread long tasks, but the frame rate only rose
-from 13 to 15 fps. What remains is per-frame script, style recalculation and
-layerization on the main thread, not GIF decoding.
+from 13 to 15 fps. The next cause was restyling every embed on each zoom step; see
+[Excalidraw embeds and `--scene-zoom`](../integrations/excalidraw-embed-scene-zoom.md).
 
 Manual verification: select a GIF in each editable window, pause, scrub quickly,
 change speed, extract, undo/redo, and reopen the Board to confirm PNG persistence.

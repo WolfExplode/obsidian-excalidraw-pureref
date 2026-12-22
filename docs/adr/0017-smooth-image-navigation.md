@@ -4,6 +4,9 @@ status: accepted
 
 # Keep Board previews ready and prepare JPEG detail off the renderer thread
 
+> [ADR 0018](0018-large-boards.md) later widened the formats, decoded in
+> parallel, and raised the budgets described here.
+
 ## Context
 
 The target workflow is zoom into an image, zoom out, pan to another image, and

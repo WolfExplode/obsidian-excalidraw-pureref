@@ -4,6 +4,7 @@ import { matchBoardMetadata, type BoardSearchCandidate } from "./board-search-ma
 import { getExcalidrawView } from "./excalidraw-view";
 import { attachPerLeafScanner, onEvent } from "./leaf-scanner";
 import { elementAABB } from "./pack-elements";
+import { SceneRevision } from "./scene-revision";
 
 /** Append host-owned results without editing React-owned children or scene data. */
 export function attachBoardSearch(plugin: ExcalidrawPureRefPlugin): () => void {
@@ -63,18 +64,23 @@ export function attachBoardSearch(plugin: ExcalidrawPureRefPlugin): () => void {
 			observer.observe(container, { childList: true, subtree: true });
 			container.addEventListener("input", update);
 			update();
-			return { update, dispose: () => {
+			const revision = new SceneRevision();
+			// The observer sees the panel open; an open panel only needs scene edits.
+			const onSceneChange = () => {
+				if (panel && revision.changed(getExcalidrawView(leaf)?.excalidrawAPI?.getSceneElements?.() ?? [])) update();
+			};
+			return { update, onSceneChange, dispose: () => {
 				observer.disconnect();
 				container.removeEventListener("input", update);
 				panel?.classList.remove("epr-has-search-matches");
 				results?.remove();
 			} };
 		},
-		scan(_leaf, state) { state.update(); },
+		scan(_leaf, state) { state.onSceneChange(); },
 		teardown(_leaf, state) { state.dispose(); },
 		extras(scanner) {
 			return [onEvent(plugin.app.vault, () => plugin.app.vault.on("rename", () => {
-				for (const [leaf] of scanner.entries()) scanner.rescan(leaf);
+				for (const [, state] of scanner.entries()) state.update();
 			}))];
 		},
 	});

@@ -110,6 +110,14 @@ export function attachPopoutDropBridge(doc: Document, {
 		event.preventDefault();
 	};
 
+	// Consuming a drop hides it from Excalidraw's FileDropOverlay ("Drop to
+	// replace content"), which resets on a document-level drop or dragend. Its
+	// dragleave handler is no substitute: it sits below .excalidraw-wrapper and
+	// counts nested enters. Signal the end of the drag the overlay never saw.
+	const dismissFileDropOverlay = () => {
+		doc.dispatchEvent(new win.DragEvent("dragend"));
+	};
+
 	const onDrop = (event: DragEvent) => {
 		if (!isBridgeable(event)) return;
 		const dt = event.dataTransfer;
@@ -163,7 +171,8 @@ export function attachPopoutDropBridge(doc: Document, {
 		if (pureRefOnly && onPureRefDrop?.(event, droppedFiles, link)) {
 			event.preventDefault();
 			event.stopImmediatePropagation();
-			// Excalidraw's onDrop normally removes its drag-info box. We consumed
+			dismissFileDropOverlay();
+			// The host plugin's onDrop normally removes its drag-info box. We consumed
 			// that drop, so run its onDragLeave cleanup on the same Board wrapper.
 			target?.closest(".excalidraw-wrapper")?.dispatchEvent(
 				new win.DragEvent("dragleave", { bubbles: true }),
@@ -174,6 +183,7 @@ export function attachPopoutDropBridge(doc: Document, {
 		// Take over from Excalidraw's (about-to-fail) native handler.
 		event.preventDefault();
 		event.stopImmediatePropagation();
+		dismissFileDropOverlay();
 		link();
 	};
 

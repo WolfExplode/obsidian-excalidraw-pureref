@@ -5,6 +5,8 @@ import { getExcalidrawApi, getExcalidrawFileForLeaf, type SceneElement } from ".
 import { planGifPlayback, stillCandidates, stillSide, type VisibleGif } from "./gif-budget";
 import { isLodImageVisible } from "./image-lod-policy";
 import { attachPerLeafScanner } from "./leaf-scanner";
+import { SceneRevision } from "./scene-revision";
+import { muteSceneZoom } from "./scene-zoom-mute";
 import type { GifDecoderConstructor } from "./gif-player";
 
 const FROZEN_CLASS = "epr-gif-frozen";
@@ -16,15 +18,22 @@ interface Still {
 	parent: HTMLElement;
 	canvas: HTMLCanvasElement;
 	side: number;
+	/** False while the GIF plays; the finished still is kept for next time. */
+	shown: boolean;
 }
 interface Wanted { img: HTMLImageElement; side: number; linkpath: string }
 interface State {
 	root: HTMLElement;
 	win: Window & typeof globalThis;
 	stills: Map<string, Still>;
+	/** GIF embeds shielded from per-zoom restyling, with the undo for each. */
+	muted: Map<string, { img: HTMLImageElement; undo: () => void }>;
 	/** GIFs that should be still right now, with the size each needs. */
 	wanted: Map<string, Wanted>;
 	failed: WeakSet<HTMLImageElement>;
+	/** GIF embeds in the scene, found again only when it changes. */
+	revision: SceneRevision;
+	gifs: { element: SceneElement; linkpath: string }[];
 	working: boolean;
 	disposed: boolean;
 	raf: number;
@@ -33,12 +42,25 @@ interface State {
 	onLoad: () => void;
 }
 
-function thaw(state: State, id: string): void {
+function hide(still: Still): void {
+	if (!still.shown) return;
+	still.shown = false;
+	still.parent.classList.remove(FROZEN_CLASS);
+	still.canvas.remove();
+}
+
+function show(still: Still): void {
+	if (still.shown) return;
+	still.shown = true;
+	still.parent.appendChild(still.canvas);
+	still.parent.classList.add(FROZEN_CLASS);
+}
+
+function discard(state: State, id: string): void {
 	const still = state.stills.get(id);
 	if (!still) return;
 	state.stills.delete(id);
-	still.parent.classList.remove(FROZEN_CLASS);
-	still.canvas.remove();
+	hide(still);
 }
 
 /** Below this share of visible pixels, a still would look like a missing GIF. */
@@ -108,7 +130,9 @@ async function prepareStills(plugin: ExcalidrawPureRefPlugin, leaf: WorkspaceLea
 				canvas.className = "epr-gif-still";
 				canvas.width = bitmap.width;
 				canvas.height = bitmap.height;
-				const ctx = canvas.getContext("2d");
+				// Software-backed: an accelerated canvas becomes a compositor layer of its
+				// own, and one per still makes every frame of a pan expensive.
+				const ctx = canvas.getContext("2d", { willReadFrequently: true });
 				let empty: boolean;
 				try {
 					if (!ctx) throw new Error("Unable to create GIF still canvas");
@@ -119,10 +143,10 @@ async function prepareStills(plugin: ExcalidrawPureRefPlugin, leaf: WorkspaceLea
 				// Selection, zoom or the embed itself may have changed meanwhile.
 				const parent = img.parentElement;
 				if (!state.disposed && parent && state.wanted.get(id)?.img === img) {
-					thaw(state, id);
-					parent.appendChild(canvas);
-					parent.classList.add(FROZEN_CLASS);
-					state.stills.set(id, { img, parent, canvas, side });
+					discard(state, id);
+					const still: Still = { img, parent, canvas, side, shown: false };
+					state.stills.set(id, still);
+					show(still);
 				}
 			} catch (error) {
 				state.failed.add(img); // Leave this GIF playing natively.
@@ -147,10 +171,14 @@ function update(plugin: ExcalidrawPureRefPlugin, leaf: WorkspaceLeaf, state: Sta
 	const live = new Map<string, { img: HTMLImageElement; linkpath: string }>();
 	const visible: VisibleGif[] = [];
 	const sides = new Map<string, number>();
-	for (const element of api.getSceneElements() as readonly (SceneElement & { link?: string | null })[]) {
-		if (element.type !== "embeddable" || element.isDeleted) continue;
-		const linkpath = localLinkpath(element.link);
-		if (!linkpath || !/\.gif$/i.test(linkpath)) continue;
+	const elements = api.getSceneElements() as readonly (SceneElement & { link?: string | null })[];
+	if (state.revision.changed(elements)) {
+		state.gifs = elements.flatMap(element => {
+			const linkpath = element.type === "embeddable" && !element.isDeleted ? localLinkpath(element.link) : null;
+			return linkpath && /\.gif$/i.test(linkpath) ? [{ element, linkpath }] : [];
+		});
+	}
+	for (const { element, linkpath } of state.gifs) {
 		// CustomEmbeddable's stable id, as in gif-controls.ts.
 		const img = state.root.ownerDocument.getElementById(`embed-${element.id}`)?.querySelector<HTMLImageElement>("img");
 		if (!img || !state.root.contains(img)) continue;
@@ -167,6 +195,16 @@ function update(plugin: ExcalidrawPureRefPlugin, leaf: WorkspaceLeaf, state: Sta
 		sides.set(element.id, stillSide(Math.max(width, height), Math.max(img.naturalWidth, img.naturalHeight)));
 	}
 
+	for (const [id, entry] of Array.from(state.muted)) {
+		if (live.get(id)?.img === entry.img) continue;
+		entry.undo();
+		state.muted.delete(id);
+	}
+	for (const [id, { img }] of live) {
+		const node = state.muted.has(id) ? null : img.closest<HTMLElement>(".canvas-node");
+		if (node) state.muted.set(id, { img, undo: muteSceneZoom(node.style) });
+	}
+
 	const playing = planGifPlayback(visible);
 	state.wanted.clear();
 	for (const gif of visible) {
@@ -175,7 +213,10 @@ function update(plugin: ExcalidrawPureRefPlugin, leaf: WorkspaceLeaf, state: Sta
 	}
 	// Off-screen stills stay: Excalidraw already hides them and they cost no decoding.
 	for (const [id, still] of Array.from(state.stills)) {
-		if (playing.has(id) || live.get(id)?.img !== still.img) thaw(state, id);
+		if (live.get(id)?.img !== still.img || still.img.parentElement !== still.parent) discard(state, id);
+		else if (playing.has(id)) hide(still);
+		// A smaller still stands in until prepareStills replaces it.
+		else if (state.wanted.has(id)) show(still);
 	}
 	void prepareStills(plugin, leaf, state);
 }
@@ -197,7 +238,8 @@ export function attachGifFreeze(plugin: ExcalidrawPureRefPlugin): () => void {
 				// The GIF toolbar rewrites its frame counter on every frame.
 				if (records.some(({ target }) => !(target as Element).closest?.(".epr-gif-controls"))) schedule();
 			});
-			const state: State = { root, win, stills: new Map(), wanted: new Map(), failed: new WeakSet(),
+			const state: State = { root, win, stills: new Map(), muted: new Map(), wanted: new Map(), failed: new WeakSet(),
+				revision: new SceneRevision(), gifs: [],
 				working: false, disposed: false, raf: 0, observer, schedule, onLoad };
 			observer.observe(root, { childList: true, subtree: true });
 			root.addEventListener("load", onLoad, true);
@@ -210,7 +252,9 @@ export function attachGifFreeze(plugin: ExcalidrawPureRefPlugin): () => void {
 			state.observer.disconnect();
 			state.root.removeEventListener("load", state.onLoad, true);
 			state.win.cancelAnimationFrame(state.raf);
-			for (const id of Array.from(state.stills.keys())) thaw(state, id);
+			for (const id of Array.from(state.stills.keys())) discard(state, id);
+			for (const { undo } of state.muted.values()) undo();
+			state.muted.clear();
 		},
 	});
 }

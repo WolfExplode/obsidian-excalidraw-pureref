@@ -117,3 +117,104 @@ test("failed previews use the native fallback rather than leaving a permanent lo
 	assert.equal(attempts, 1);
 	cache.dispose();
 });
+
+test("parallel decoding fills every slot without duplicating a request", async () => {
+	const jobs: Array<{ request: WorkerImageRequest; resolve: (value: ReturnType<typeof bitmap>) => void }> = [];
+	const cache = new WorkerImageCache<ReturnType<typeof bitmap>>(96 * 1024 * 1024,
+		request => new Promise(resolve => jobs.push({ request, resolve })), () => {}, error => { throw error; }, undefined, 2);
+	const board = new Map([["a", source], ["b", source], ["c", source]]);
+	cache.setBoard(board); cache.setBoard(board);
+	assert.deepEqual(jobs.map(job => job.request.fileId), ["a", "b"]);
+	jobs[1].resolve(bitmap()); await flush();
+	assert.deepEqual(jobs.map(job => job.request.fileId), ["a", "b", "c"]);
+	jobs[0].resolve(bitmap()); jobs[2].resolve(bitmap()); await flush();
+	assert.equal(cache.stats().previews, 3); assert.equal(cache.stats().running, false);
+	cache.dispose();
+});
+
+test("a large off-screen picture is dropped before small ones, even when it was used last", async () => {
+	const jobs: Array<{ request: WorkerImageRequest; resolve: (value: ReturnType<typeof bitmap>) => void }> = [];
+	const small = 128 * 128 * 4, large = 768 * 768 * 4;
+	const cache = new WorkerImageCache<ReturnType<typeof bitmap>>(small + large,
+		request => new Promise(resolve => jobs.push({ request, resolve })), (_, retired) => {
+			for (const bitmap of retired) bitmap.close();
+		}, error => { throw error; }, 64 * 64 * 4 * 3);
+	const settle = async () => {
+		for (let job = jobs.shift(); job; job = jobs.shift()) {
+			const size = job.request.tier || 64;
+			job.resolve(bitmap(size, size)); await flush();
+		}
+	};
+	const get = (id: string, pixels: number) => cache.get(id, source, 1000, 1000, pixels, pixels);
+	cache.setVisible(new Set(["a", "b"]));
+	cache.setBoard(new Map([["a", source], ["b", source], ["c", source]])); await settle();
+	get("a", 100); await settle();
+	const thumbnail = get("a", 100);
+	get("b", 700); await settle();
+	const big = get("b", 700);
+	assert.equal(thumbnail?.width, 128); assert.equal(big?.width, 768);
+
+	cache.setVisible(new Set(["c"]));
+	get("c", 700); await settle();
+	assert.equal(big?.closed, true); assert.equal(thumbnail?.closed, false);
+	assert.equal(get("c", 700)?.width, 768);
+	cache.dispose();
+});
+
+test("previews are sized for the images still loading, not prepared again as they arrive", async () => {
+	const { cache, jobs } = fixture();
+	cache.setBoard(new Map([["a", source]]), 1025);
+	assert.equal(cache.stats().previewSize, 64);
+	assert.equal(jobs[0].request.width, 64);
+	const first = bitmap(64, 64); jobs[0].resolve(first); await flush();
+	cache.setBoard(new Map(Array.from({ length: 1025 }, (_, i) => [i ? `image${i}` : "a", source])), 1025);
+	assert.equal(first.closed, false);
+	cache.dispose();
+});
+
+test("the sharpest pixels stand in while an original loads", async () => {
+	const { cache, jobs, get } = fixture();
+	assert.equal(cache.best("a"), undefined);
+	get(); jobs[0].resolve(bitmap()); await flush();
+	const high = bitmap(768, 768); jobs[1].resolve(high); await flush();
+	get("a", 100);
+	assert.equal(cache.best("a"), high);
+	cache.dispose();
+});
+
+test("stored pixels are found in batches, and only the rest is decoded", async () => {
+	const recalls: Array<{ requests: WorkerImageRequest[]; resolve: (found: Array<ReturnType<typeof bitmap> | null>) => void }> = [];
+	const decoded: string[] = [];
+	const changes: string[][] = [];
+	const cache = new WorkerImageCache<ReturnType<typeof bitmap>>(1e9, async (request) => { decoded.push(`${request.fileId}:${request.tier}`); return bitmap(request.width, request.width); },
+		(ids) => changes.push([...ids]), (error) => { throw error; }, undefined, 1,
+		(requests) => new Promise((resolve) => recalls.push({ requests, resolve })));
+	const ids = Array.from({ length: 300 }, (_, i) => `image${i}`);
+	cache.setVisible(new Set(["image299"]));
+	cache.setBoard(new Map(ids.map((id) => [id, source])));
+	assert.deepEqual(recalls.map(({ requests }) => requests.length), [256, 44]);
+	assert.equal(recalls[0].requests[0].fileId, "image299");
+	assert.equal(decoded.length, 0);
+
+	const stale = bitmap();
+	recalls[0].resolve(recalls[0].requests.map(({ fileId }) => fileId === "image7" ? null : bitmap(64, 64))); await flush();
+	assert.equal(changes[0].length, 255);
+	assert.deepEqual(decoded, ["image7:0"]);
+	cache.dispose();
+	recalls[1].resolve([stale]); await flush();
+	assert.equal(stale.closed, true);
+});
+
+test("a detail that is not stored is looked up once, however often it is drawn", async () => {
+	let recalls = 0;
+	const jobs: string[] = [];
+	const cache = new WorkerImageCache<ReturnType<typeof bitmap>>(1e9, (request) => { jobs.push(`${request.fileId}:${request.tier}`); return new Promise(() => {}); },
+		() => {}, () => {}, undefined, 1, async (requests) => { recalls++; return requests.map(() => null); });
+	cache.setVisible(new Set(["a"]));
+	cache.setBoard(new Map([["a", source]]), 1025);
+	const draw = () => cache.get("a", source, 1000, 1000, 100, 100);
+	for (let i = 0; i < 5; i++) { draw(); await flush(); }
+	assert.equal(recalls, 2); // the 64-pixel preview, then the 128-pixel detail
+	assert.deepEqual(jobs, ["a:0"]);
+	cache.dispose();
+});

@@ -63,6 +63,78 @@ function overlaps(ra: Rect, rb: Rect): boolean {
 	return ra.minX < rb.maxX - EPS && ra.maxX > rb.minX + EPS && ra.minY < rb.maxY - EPS && ra.maxY > rb.minY + EPS;
 }
 
+/** More cells than this and a rectangle is compared directly instead of by cell. */
+const MAX_CELLS = 64;
+
+/**
+ * Rectangles indexed by the grid cells they touch. A Board can hold thousands of
+ * images and hundreds of embeds, and this question is asked on every drag step.
+ */
+class RectIndex {
+	private cells = new Map<string, Rect[]>();
+	private wide: Rect[] = [];
+	private all: Rect[] = [];
+	constructor(private cell: number) {}
+
+	/** The cells a rectangle touches, or null when there are too many (or it isn't finite). */
+	private cellsOf(rect: Rect): string[] | null {
+		const x1 = Math.floor(rect.minX / this.cell), x2 = Math.floor(rect.maxX / this.cell);
+		const y1 = Math.floor(rect.minY / this.cell), y2 = Math.floor(rect.maxY / this.cell);
+		if (!((x2 - x1 + 1) * (y2 - y1 + 1) <= MAX_CELLS)) return null;
+		const keys: string[] = [];
+		for (let x = x1; x <= x2; x++) for (let y = y1; y <= y2; y++) keys.push(`${x},${y}`);
+		return keys;
+	}
+	get size(): number { return this.all.length; }
+	add(rect: Rect): void {
+		this.all.push(rect);
+		const keys = this.cellsOf(rect);
+		if (!keys) { this.wide.push(rect); return; }
+		for (const key of keys) {
+			const cell = this.cells.get(key);
+			if (cell) cell.push(rect); else this.cells.set(key, [rect]);
+		}
+	}
+	overlapsAny(rect: Rect): boolean {
+		const hit = (other: Rect) => overlaps(rect, other);
+		const keys = this.cellsOf(rect);
+		if (!keys) return this.all.some(hit);
+		return this.wide.some(hit) || keys.some(key => this.cells.get(key)?.some(hit));
+	}
+}
+
+/** Same rectangles in the same order, so whatever was painted from one still holds. */
+export function sameRects(a: readonly Rect[], b: readonly Rect[]): boolean {
+	return a.length === b.length && a.every((rect, i) => rect.id === b[i].id && rect.minX === b[i].minX &&
+		rect.minY === b[i].minY && rect.maxX === b[i].maxX && rect.maxY === b[i].maxY);
+}
+
+/** Whether everything of `rects` inside `view` was already inside `painted`. */
+export function showsOnlyPainted(rects: readonly Rect[], view: Rect, painted: Rect): boolean {
+	return rects.every(rect => {
+		const minX = Math.max(rect.minX, view.minX), maxX = Math.min(rect.maxX, view.maxX);
+		const minY = Math.max(rect.minY, view.minY), maxY = Math.min(rect.maxY, view.maxY);
+		return minX >= maxX || minY >= maxY ||
+			(minX >= painted.minX - EPS && maxX <= painted.maxX + EPS && minY >= painted.minY - EPS && maxY <= painted.maxY + EPS);
+	});
+}
+
+/** The parts of `rects` inside any of `areas`: the pixels an overlay really has to copy. */
+export function overlappingParts(rects: readonly Rect[], areas: readonly Rect[]): Rect[] {
+	const parts: Rect[] = [];
+	for (const rect of rects) {
+		for (const area of areas) {
+			if (!overlaps(rect, area)) continue;
+			parts.push({
+				id: rect.id,
+				minX: Math.max(rect.minX, area.minX), minY: Math.max(rect.minY, area.minY),
+				maxX: Math.min(rect.maxX, area.maxX), maxY: Math.min(rect.maxY, area.maxY),
+			});
+		}
+	}
+	return parts;
+}
+
 /**
  * Whether an element can ever qualify for front-of-embed rendering, ignoring
  * z-order and overlap entirely. `container` is the element this one is bound to,
@@ -151,18 +223,20 @@ export function planFrontOfEmbedCandidates(
 	const qualified = new Set<string>();
 	// Bounds belong to this scan, so camera-only changes do not multiply trig and
 	// point-bound calculations by the number of potential overlapping embeds.
-	const embeddablesSoFar: Rect[] = [];
+	const embeddables = allElements.filter(isFrontOfEmbedEmbeddable);
+	if (embeddables.length === 0) return [];
+	const size = embeddables.reduce((sum, { width, height }) => sum + Math.max(Math.abs(width), Math.abs(height)), 0);
+	const embeddablesSoFar = new RectIndex(size / embeddables.length || 1);
 	for (const element of allElements) {
 		if (isFrontOfEmbedEmbeddable(element)) {
-			embeddablesSoFar.push(elementAABB(element));
+			embeddablesSoFar.add(elementAABB(element));
 			continue;
 		}
 		// Labels are settled in pass 2; a container's own verdict is the answer for both.
 		if (element.containerId) continue;
 		if (!isFrontOfEmbedEligible(element)) continue;
-		if (embeddablesSoFar.length === 0) continue;
-		const bounds = elementAABB(element);
-		if (embeddablesSoFar.some((embeddable) => overlaps(bounds, embeddable))) qualified.add(element.id);
+		if (embeddablesSoFar.size === 0) continue;
+		if (embeddablesSoFar.overlapsAny(elementAABB(element))) qualified.add(element.id);
 	}
 
 	// Pass 2: back to scene order, folding in each qualifying container's label.

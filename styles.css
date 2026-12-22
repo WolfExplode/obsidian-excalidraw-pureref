@@ -98,6 +98,8 @@ body.epr-popout-mode .view-content {
 	height: 100%;
 	pointer-events: none;
 	z-index: 2;
+	/* Its own layer, so sliding it while panning repaints nothing. */
+	will-change: transform;
 }
 
 /* "Use existing for all files in this drop" row added to Excalidraw's

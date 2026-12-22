@@ -1,0 +1,2440 @@
+diff --git a/packages/common/src/url.ts b/packages/common/src/url.ts
+index 4b83aa7..39233f7 100644
+--- a/packages/common/src/url.ts
++++ b/packages/common/src/url.ts
+@@ -22,7 +22,23 @@ export const isLocalLink = (link: string | null) => {
+  * Returns URL sanitized and safe for usage in places such as
+  * iframe's src attribute or <a> href attributes.
+  */
++// zsviczian START -- every embed asks on every frame, and a vault link is not a
++// URL, so each uncached answer costs a thrown exception
++const validURLs = new Map<string, string>();
+ export const toValidURL = (link: string) => {
++  let valid = validURLs.get(link);
++  if (valid === undefined) {
++    valid = computeValidURL(link);
++    if (validURLs.size >= 5000) {
++      validURLs.clear();
++    }
++    validURLs.set(link, valid);
++  }
++  return valid;
++};
++// zsviczian END
++
++const computeValidURL = (link: string) => {
+   link = link.match(/https:\/\/[^\s)]+/)?.[0] ?? link; //zsviczian removes markup like [](https://..) or (ontology: [](https://..))
+   link = normalizeLink(link);
+ 
+diff --git a/packages/element/src/elementLink.ts b/packages/element/src/elementLink.ts
+index 8781e69..287e25b 100644
+--- a/packages/element/src/elementLink.ts
++++ b/packages/element/src/elementLink.ts
+@@ -79,7 +79,22 @@ export const canCreateLinkFromElements = (
+   return false;
+ };
+ 
++// zsviczian START -- asked for every linked element on every frame
++const elementLinks = new Map<string, boolean>();
+ export const isElementLink = (url: string) => {
++  let result = elementLinks.get(url);
++  if (result === undefined) {
++    result = computeIsElementLink(url);
++    if (elementLinks.size >= 5000) {
++      elementLinks.clear();
++    }
++    elementLinks.set(url, result);
++  }
++  return result;
++};
++// zsviczian END
++
++const computeIsElementLink = (url: string) => {
+   try {
+     const _url = new URL(url);
+     return (
+diff --git a/packages/element/src/image.ts b/packages/element/src/image.ts
+index 6b5a556..f2e7a67 100644
+--- a/packages/element/src/image.ts
++++ b/packages/element/src/image.ts
+@@ -6,6 +6,7 @@ import { MIME_TYPES, SVG_NS } from "@excalidraw/common";
+ 
+ import type {
+   AppClassProperties,
++  BinaryFileData,
+   DataURL,
+   BinaryFiles,
+ } from "@excalidraw/excalidraw/types";
+@@ -22,6 +23,7 @@ import type {
+ export const loadHTMLImageElement = (
+   dataURL: DataURL,
+   createImage: () => HTMLImageElement = () => new Image(), // zsviczian -- let cross-document editors construct images in their owner realm, upstream #11974 follow-up
++  crossOrigin: string | null = null, // zsviczian -- hosts may serve files from another origin
+ ) => {
+   let rejectPromise: (reason?: any) => void; //zsviczian
+   let image: HTMLImageElement; //zsviczian
+@@ -35,6 +37,9 @@ export const loadHTMLImageElement = (
+     image.onerror = (error) => {
+       reject(error);
+     };
++    if (crossOrigin !== null) {
++      image.crossOrigin = crossOrigin; // zsviczian -- keep canvases exportable
++    }
+     image.src = dataURL;
+   });
+ 
+@@ -52,6 +57,137 @@ export const loadHTMLImageElement = (
+   return promise;
+ };
+ 
++// zsviczian START -- load host files by URL instead of through a data URL
++/** Loads from the host's URL if there is one, or else from the data URL. */
++export const loadFileImage = (
++  file: Pick<BinaryFileData, "content" | "dataURL">,
++  createImage?: () => HTMLImageElement,
++) => {
++  if (!file.content) {
++    return loadHTMLImageElement(file.dataURL, createImage);
++  }
++  let cancelled = false;
++  let current = loadHTMLImageElement(
++    file.content.url as DataURL,
++    createImage,
++    "anonymous",
++  );
++  const promise = current.catch((error) => {
++    if (cancelled) {
++      throw error;
++    }
++    // the file may have been moved or deleted meanwhile
++    current = loadHTMLImageElement(file.dataURL, createImage);
++    return current;
++  });
++  (promise as any).cancel = () => {
++    cancelled = true;
++    (current as any).cancel();
++  };
++  return promise;
++};
++
++/**
++ * An image of known size that has not been loaded. A Board can show thousands of
++ * images from prepared pixels, so originals wait until something needs one.
++ */
++export interface DeferredImage {
++  readonly naturalWidth: number;
++  readonly naturalHeight: number;
++  readonly ownerDocument: Document;
++  /** Starts loading, once. The cache entry is replaced when it is done. */
++  load(): void;
++  cancel(): void;
++}
++
++/** Stops loading, if it has begun and not finished. */
++export const cancelImageLoad = (entry: ImageCacheEntry) => {
++  if (entry.deferred) {
++    entry.deferred.cancel();
++  } else if (entry.image instanceof Promise) {
++    (entry.image as any).cancel?.();
++  }
++};
++
++export interface ImageDeferral {
++  ownerDocument: Document;
++  /** `error` is set if the image could not be loaded. */
++  onSettled: (fileId: FileId, error?: unknown) => void;
++}
++
++type ImageCacheEntry =
++  AppClassProperties["imageCache"] extends Map<any, infer Entry> ? Entry : never;
++
++/** The size of an image, whether or not its original has been loaded. */
++export const getNaturalSize = (
++  entry: ImageCacheEntry | null | undefined,
++): HTMLImageElement | DeferredImage | null =>
++  entry?.deferred ??
++  (entry && !(entry.image instanceof Promise) ? entry.image : null);
++
++const deferImage = (
++  fileId: FileId,
++  file: BinaryFileData,
++  size: { width: number; height: number },
++  imageCache: AppClassProperties["imageCache"],
++  { ownerDocument, onSettled }: ImageDeferral,
++  createImage?: () => HTMLImageElement,
++) => {
++  let loading: ReturnType<typeof loadFileImage> | null = null;
++  let cancelled = false;
++  // Made when first read: for most images nobody ever waits.
++  let waiting: Promise<HTMLImageElement> | null = null;
++  let resolveImage: ((image: HTMLImageElement) => void) | undefined;
++  let rejectImage: ((error: unknown) => void) | undefined;
++  const mimeType = file.mimeType as ImageCacheEntry["mimeType"];
++  const entry: ImageCacheEntry = {
++    get image() {
++      if (!waiting) {
++        waiting = new Promise<HTMLImageElement>((resolve, reject) => {
++          resolveImage = resolve;
++          rejectImage = reject;
++        });
++        waiting.catch(() => {});
++      }
++      return waiting;
++    },
++    mimeType,
++    deferred: {
++      naturalWidth: size.width,
++      naturalHeight: size.height,
++      ownerDocument,
++      load: () => {
++        if (loading || cancelled) {
++          return;
++        }
++        loading = loadFileImage(file, createImage);
++        loading.then(
++          (loaded) => {
++            if (!cancelled && imageCache.get(fileId) === entry) {
++              imageCache.set(fileId, { image: loaded, mimeType });
++              onSettled(fileId);
++            }
++            resolveImage?.(loaded);
++          },
++          (error) => {
++            if (!cancelled && imageCache.get(fileId) === entry) {
++              onSettled(fileId, error);
++            }
++            rejectImage?.(error);
++          },
++        );
++      },
++      cancel: () => {
++        cancelled = true;
++        (loading as any)?.cancel();
++        rejectImage?.(new Error("cancelled"));
++      },
++    },
++  };
++  imageCache.set(fileId, entry);
++};
++// zsviczian END
++
+ /** NOTE: updates cache even if already populated with given image. Thus,
+  * you should filter out the images upstream if you want to optimize this. */
+ export const updateImageCache = async ({
+@@ -59,11 +195,13 @@ export const updateImageCache = async ({
+   files,
+   imageCache,
+   createImage, // zsviczian -- forward the editor-owned image factory, upstream #11974 follow-up
++  deferral, // zsviczian -- without it, every image is loaded here
+ }: {
+   fileIds: FileId[];
+   files: BinaryFiles;
+   imageCache: AppClassProperties["imageCache"];
+   createImage?: () => HTMLImageElement; // zsviczian -- preserve standalone callers through the default factory, upstream #11974 follow-up
++  deferral?: ImageDeferral; // zsviczian
+ }) => {
+   const updatedFiles = new Map<FileId, true>();
+   const erroredFiles = new Map<FileId, true>();
+@@ -73,6 +211,25 @@ export const updateImageCache = async ({
+       const fileData = files[fileId as string];
+       if (fileData && !updatedFiles.has(fileId)) {
+         updatedFiles.set(fileId, true);
++        // zsviczian START -- originals wait until something needs them
++        const { width, height } = fileData.content ?? {};
++        if (
++          deferral &&
++          width &&
++          height &&
++          fileData.mimeType !== MIME_TYPES.binary
++        ) {
++          deferImage(
++            fileId,
++            fileData,
++            { width, height },
++            imageCache,
++            deferral,
++            createImage,
++          );
++          return promises;
++        }
++        // zsviczian END
+         return promises.concat(
+           (async () => {
+             try {
+@@ -80,10 +237,7 @@ export const updateImageCache = async ({
+                 throw new Error("Only images can be added to ImageCache");
+               }
+ 
+-              const imagePromise = loadHTMLImageElement(
+-                fileData.dataURL,
+-                createImage,
+-              ); // zsviczian -- decode in the requesting editor realm, upstream #11974 follow-up
++              const imagePromise = loadFileImage(fileData, createImage); // zsviczian -- decode in the requesting editor realm, upstream #11974 follow-up
+               const data = {
+                 image: imagePromise,
+                 mimeType: fileData.mimeType,
+diff --git a/packages/element/src/imageRenderSource.ts b/packages/element/src/imageRenderSource.ts
+index 7641386..0b796a9 100644
+--- a/packages/element/src/imageRenderSource.ts
++++ b/packages/element/src/imageRenderSource.ts
+@@ -4,6 +4,8 @@
+  * in the renderer because replacing BinaryFiles would also affect saves/exports.
+  * Original image dimensions remain authoritative for crop and editing geometry.
+  */
++import type { DeferredImage } from "./image";
++
+ /** zsviczian -- null means loading; undefined deliberately selects the native source. */
+ export type ImageRenderSourceProvider = (request: {
+   fileId: string;
+@@ -11,10 +13,12 @@ export type ImageRenderSourceProvider = (request: {
+   pixelHeight: number;
+   naturalWidth: number;
+   naturalHeight: number;
++  /** The original is still loading: anything at all to show meanwhile? */
++  fallback?: boolean;
+ }) => ImageBitmap | null | undefined;
+ 
+ export const getImageRenderSource = (
+-  original: HTMLImageElement,
++  original: HTMLImageElement | DeferredImage,
+   proxy: ImageBitmap | null | undefined,
+   isExporting: boolean,
+ ) => {
+@@ -28,6 +32,10 @@ export const getImageRenderSource = (
+     !original.naturalWidth ||
+     !original.naturalHeight
+   ) {
++    if ("load" in original) {
++      original.load();
++      return { image: null, scaleX: 1, scaleY: 1 };
++    }
+     return { image: original, scaleX: 1, scaleY: 1 };
+   }
+   return {
+diff --git a/packages/element/src/renderElement.ts b/packages/element/src/renderElement.ts
+index 3f8c3f9..5d94b87 100644
+--- a/packages/element/src/renderElement.ts
++++ b/packages/element/src/renderElement.ts
+@@ -75,6 +75,7 @@ import { getCornerRadius } from "./utils";
+ 
+ import { ShapeCache } from "./shape";
+ import { getImageRenderSource } from "./imageRenderSource"; // zsviczian -- display-only image proxies
++import { getNaturalSize } from "./image"; // zsviczian -- originals that wait
+ import { getImageZoomCache, imageCacheZoom } from "./imageZoomCache"; // zsviczian -- bounded image canvas tiers
+ import {
+   getStickyNoteFooter,
+@@ -557,10 +558,10 @@ const drawElementOnCanvas = (
+           ? renderConfig.imageCache.get(element.fileId)
+           : null;
+       const img = isInitializedImageElement(element)
+-        ? cacheEntry?.image
++        ? getNaturalSize(cacheEntry) // zsviczian -- may not be loaded yet
+         : undefined;
+ 
+-      if (img != null && !(img instanceof Promise)) {
++      if (img != null) {
+         if (element.roundness && context.roundRect) {
+           context.beginPath();
+           context.roundRect(
+@@ -588,7 +589,7 @@ const drawElementOnCanvas = (
+             (!!element.customData?.pdfPageViewProps && (element.customData?.invertBitmapInDarkmode ?? true)) ||
+             !!element.customData?.invertBitmapInDarkmode); //zsviczian
+ 
+-        if (shouldInvertImage && isIOS) {
++        if (shouldInvertImage && isIOS && !("load" in img)) {
+           const devicePixelRatio = window.devicePixelRatio || 1;
+           const tempCanvas = document.createElement("canvas");
+           tempCanvas.width = element.width * devicePixelRatio;
+@@ -744,6 +745,130 @@ export const elementWithCanvasCache = new WeakMap<
+   ExcalidrawElementWithCanvas
+ >();
+ 
++// zsviczian START -- display pixels, and drawing them without a canvas per image
++/** null means loading; undefined means the renderer uses the original. */
++const getPreparedImage = (
++  element: ExcalidrawImageElement,
++  renderConfig: StaticCanvasRenderConfig,
++  zoom: number,
++) => {
++  const entry = element.fileId
++    ? renderConfig.imageCache.get(element.fileId)
++    : undefined;
++  const original = getNaturalSize(entry);
++  if (!element.fileId || !original) {
++    return undefined;
++  }
++  const scale =
++    zoom * (original.ownerDocument.defaultView?.devicePixelRatio || 1);
++  const request = {
++    fileId: element.fileId,
++    pixelWidth:
++      element.width *
++      scale *
++      (element.crop ? original.naturalWidth / element.crop.width : 1),
++    pixelHeight:
++      element.height *
++      scale *
++      (element.crop ? original.naturalHeight / element.crop.height : 1),
++    naturalWidth: original.naturalWidth,
++    naturalHeight: original.naturalHeight,
++  };
++  const prepared = renderConfig.imageRenderSourceProvider?.(request);
++  if (prepared === undefined && entry?.deferred) {
++    entry.deferred.load();
++    return (
++      renderConfig.imageRenderSourceProvider?.({
++        ...request,
++        fallback: true,
++      }) ?? null
++    );
++  }
++  return prepared;
++};
++
++/**
++ * Draws a prepared bitmap straight onto the scene. The usual canvas per element
++ * exists to avoid repeating slow drawing; a bitmap is already finished pixels, and
++ * making thousands of canvases at every zoom band is what made zooming slow.
++ * Returns false for anything that needs the usual path.
++ */
++const drawPreparedImage = (
++  element: ExcalidrawImageElement,
++  context: CanvasRenderingContext2D,
++  renderConfig: StaticCanvasRenderConfig,
++  appState: StaticCanvasAppState | InteractiveCanvasAppState,
++  offset: RenderPositionOffset,
++): boolean => {
++  if (
++    !renderConfig.imageRenderSourceProvider ||
++    renderConfig.isExporting ||
++    element.id === appState.croppingElementId ||
++    !isInitializedImageElement(element) ||
++    element.customData?.pdfPageViewProps ||
++    element.customData?.invertBitmapInDarkmode
++  ) {
++    return false;
++  }
++  const prepared = getPreparedImage(
++    element,
++    renderConfig,
++    imageCacheZoom(appState.zoom.value),
++  );
++  const original = getNaturalSize(renderConfig.imageCache.get(element.fileId));
++  if (prepared === undefined || !original) {
++    return false;
++  }
++  const { width, height } = element;
++  context.save();
++  context.translate(
++    element.x + width / 2 + offset.x + appState.scrollX,
++    element.y + height / 2 + offset.y + appState.scrollY,
++  );
++  context.rotate(element.angle);
++  context.scale(element.scale[0], element.scale[1]);
++  context.translate(-width / 2, -height / 2);
++  if (element.roundness && context.roundRect) {
++    context.beginPath();
++    context.roundRect(
++      0,
++      0,
++      width,
++      height,
++      getCornerRadius(Math.min(width, height), element),
++    );
++    context.clip();
++  }
++  const display = getImageRenderSource(original, prepared, false);
++  if (!display.image) {
++    context.fillStyle =
++      renderConfig.theme === THEME.DARK ? "#2E2E2E" : "#E7E7E7";
++    context.fillRect(0, 0, width, height);
++  } else {
++    const crop = element.crop ?? {
++      x: 0,
++      y: 0,
++      width: original.naturalWidth,
++      height: original.naturalHeight,
++    };
++    context.imageSmoothingEnabled = true;
++    context.drawImage(
++      display.image,
++      crop.x * display.scaleX,
++      crop.y * display.scaleY,
++      crop.width * display.scaleX,
++      crop.height * display.scaleY,
++      0,
++      0,
++      width,
++      height,
++    );
++  }
++  context.restore();
++  return true;
++};
++// zsviczian END
++
+ const generateElementWithCanvas = (
+   element: NonDeletedExcalidrawElement,
+   elementsMap: NonDeletedSceneElementsMap,
+@@ -760,31 +885,9 @@ const generateElementWithCanvas = (
+     ? ({ value: imageCacheZoom(zoom.value) } as Zoom)
+     : zoom;
+   // zsviczian START -- consult readiness before queuing any source image draw
+-  const original =
+-    isImageElement(element) && element.fileId
+-      ? renderConfig.imageCache.get(element.fileId)?.image
+-      : undefined;
+-  const prepared =
+-    isImageElement(element) &&
+-    element.fileId &&
+-    original &&
+-    !(original instanceof Promise)
+-      ? renderConfig.imageRenderSourceProvider?.({
+-          fileId: element.fileId,
+-          pixelWidth:
+-            element.width *
+-            cacheZoom.value *
+-            (original.ownerDocument.defaultView?.devicePixelRatio || 1) *
+-            (element.crop ? original.naturalWidth / element.crop.width : 1),
+-          pixelHeight:
+-            element.height *
+-            cacheZoom.value *
+-            (original.ownerDocument.defaultView?.devicePixelRatio || 1) *
+-            (element.crop ? original.naturalHeight / element.crop.height : 1),
+-          naturalWidth: original.naturalWidth,
+-          naturalHeight: original.naturalHeight,
+-        })
+-      : undefined;
++  const prepared = isImageElement(element)
++    ? getPreparedImage(element, renderConfig, cacheZoom.value)
++    : undefined;
+   const imageConfig =
+     prepared !== undefined
+       ? { ...renderConfig, preparedImageSource: prepared }
+@@ -1253,12 +1356,15 @@ const drawElement = (
+     case "text":
+     case "iframe":
+     case "embeddable": {
+-      if (renderConfig.isExporting) {
++      // zsviczian -- an embed is one outline here; a canvas for it only costs time
++      const direct = !renderConfig.isExporting && element.type === "embeddable";
++      if (renderConfig.isExporting || direct) {
+         const [x1, y1, x2, y2] = getElementAbsoluteCoords(element, elementsMap);
+         const centerX = (x1 + x2) / 2;
+         const centerY = (y1 + y2) / 2;
+-        const cx = centerX + appState.scrollX;
+-        const cy = centerY + appState.scrollY;
++        const offset = direct ? renderState.offset : ZERO_RENDER_OFFSET;
++        const cx = centerX + appState.scrollX + offset.x;
++        const cy = centerY + appState.scrollY + offset.y;
+         let shiftX = (x2 - x1) / 2 - (element.x - x1);
+         let shiftY = (y2 - y1) / 2 - (element.y - y1);
+         if (isTextElement(element)) {
+@@ -1335,6 +1441,19 @@ const drawElement = (
+         // not exporting → optimized rendering (cache & render from element
+         // canvases)
+       } else {
++        // zsviczian -- finished pixels need no canvas of their own
++        if (
++          isImageElement(element) &&
++          drawPreparedImage(
++            element,
++            context,
++            renderConfig,
++            appState,
++            renderState.offset,
++          )
++        ) {
++          break;
++        }
+         const elementWithCanvas = generateElementWithCanvas(
+           element,
+           allElementsMap,
+diff --git a/packages/element/src/selection.ts b/packages/element/src/selection.ts
+index bd3a76d..46542f1 100644
+--- a/packages/element/src/selection.ts
++++ b/packages/element/src/selection.ts
+@@ -140,9 +140,9 @@ export const isSomeElementSelected = (function () {
+       return isSelected;
+     }
+ 
+-    isSelected = elements.some(
+-      (element) => appState.selectedElementIds[element.id],
+-    );
++    isSelected =
++      Object.values(appState.selectedElementIds).some(Boolean) && // zsviczian
++      elements.some((element) => appState.selectedElementIds[element.id]);
+     lastElements = elements;
+     lastSelectedElementIds = appState.selectedElementIds;
+ 
+@@ -169,6 +169,10 @@ export const getSelectedElements = (
+   const addedElements = new Set<ExcalidrawElement["id"]>();
+   // selection can only contain non-deleted elements
+   const selectedElements: NonDeletedExcalidrawElement[] = [];
++  // zsviczian -- runs several times per frame, mostly with nothing selected
++  if (!Object.values(appState.selectedElementIds).some(Boolean)) {
++    return selectedElements;
++  }
+   for (const element of elements.values()) {
+     if (appState.selectedElementIds[element.id]) {
+       if (isNonDeletedElement(element)) {
+diff --git a/packages/element/tests/imageDeferral.test.ts b/packages/element/tests/imageDeferral.test.ts
+new file mode 100644
+index 0000000..ee93ad0
+--- /dev/null
++++ b/packages/element/tests/imageDeferral.test.ts
+@@ -0,0 +1,99 @@
++import { getImageRenderSource } from "../src/imageRenderSource";
++import { getNaturalSize, updateImageCache } from "../src/image";
++
++import type { FileId } from "../src/types";
++
++const id = "a" as FileId;
++const setup = (content?: object) => {
++  const made: any[] = [];
++  const imageCache = new Map() as any;
++  const settled = vi.fn();
++  const createImage = () => {
++    const image: any = { removeAttribute: vi.fn() };
++    made.push(image);
++    return image;
++  };
++  const file: any = {
++    id,
++    mimeType: "image/png",
++    dataURL: "data:image/png;base64,AA",
++    content,
++  };
++  const update = (defer = true) =>
++    updateImageCache({
++      fileIds: [id],
++      files: { [id]: file } as any,
++      imageCache,
++      createImage,
++      deferral: defer
++        ? { ownerDocument: document, onSettled: settled }
++        : undefined,
++    });
++  return { made, imageCache, settled, update };
++};
++const measured = { url: "app://host/a.png?1", width: 30, height: 20 };
++
++describe("originals that wait until something needs them", () => {
++  it("know their size without loading", async () => {
++    const { made, imageCache, update } = setup(measured);
++    expect((await update()).updatedFiles.has(id)).toBe(true);
++    expect(made).toHaveLength(0);
++    expect(getNaturalSize(imageCache.get(id))).toMatchObject({
++      naturalWidth: 30,
++      naturalHeight: 20,
++    });
++  });
++
++  it("load once, when drawn without prepared pixels", async () => {
++    const { made, imageCache, settled, update } = setup(measured);
++    await update();
++    const deferred = getNaturalSize(imageCache.get(id))!;
++    const prepared = { width: 3, height: 2 } as ImageBitmap;
++    expect(getImageRenderSource(deferred, prepared, false).image).toBe(prepared);
++    expect(made).toHaveLength(0);
++    expect(getImageRenderSource(deferred, undefined, false).image).toBe(null);
++    getImageRenderSource(deferred, undefined, false);
++    expect(made).toHaveLength(1);
++    made[0].onload();
++    await vi.waitFor(() => expect(settled).toHaveBeenCalledWith(id));
++    expect(imageCache.get(id)).toEqual({ image: made[0], mimeType: "image/png" });
++  });
++
++  it("stay deferred and report it when loading fails", async () => {
++    const { made, imageCache, settled, update } = setup(measured);
++    await update();
++    imageCache.get(id).deferred.load();
++    made[0].onerror("gone");
++    await vi.waitFor(() => expect(made).toHaveLength(2));
++    made[1].onerror("gone");
++    await vi.waitFor(() => expect(settled).toHaveBeenCalledWith(id, "gone"));
++    expect(imageCache.get(id).deferred.naturalWidth).toBe(30);
++  });
++
++  it("do not replace a newer file after being cancelled", async () => {
++    const { made, imageCache, settled, update } = setup(measured);
++    await update();
++    const entry = imageCache.get(id);
++    entry.deferred.load();
++    entry.deferred.cancel();
++    imageCache.set(id, "newer");
++    made[0].onload();
++    await Promise.resolve();
++    expect(imageCache.get(id)).toBe("newer");
++    expect(settled).not.toHaveBeenCalled();
++  });
++
++  it("are loaded at once for exports, and when their size is unknown", async () => {
++    for (const [content, defer] of [
++      [measured, false],
++      [{ url: measured.url }, true],
++    ] as const) {
++      const { made, imageCache, update } = setup(content);
++      const done = update(defer);
++      expect(made).toHaveLength(1);
++      made[0].onload();
++      await done;
++      expect(imageCache.get(id).image).toBe(made[0]);
++    }
++  });
++});
+diff --git a/packages/element/tests/imageFileUrl.test.ts b/packages/element/tests/imageFileUrl.test.ts
+new file mode 100644
+index 0000000..55cc1b1
+--- /dev/null
++++ b/packages/element/tests/imageFileUrl.test.ts
+@@ -0,0 +1,76 @@
++import { loadFileImage } from "../src/image";
++
++import type { DataURL } from "@excalidraw/excalidraw/types";
++
++class FakeImage {
++  static made: FakeImage[] = [];
++  onload?: () => void;
++  onerror?: (error: unknown) => void;
++  crossOrigin: string | null = null;
++  src = "";
++  constructor() {
++    FakeImage.made.push(this);
++  }
++  removeAttribute() {
++    this.src = "";
++  }
++}
++const create = () => new FakeImage() as unknown as HTMLImageElement;
++const lazyFile = (encoded: () => void) => ({
++  content: { url: "app://host/a.png?1" },
++  get dataURL() {
++    encoded();
++    return "data:image/png;base64,AA" as DataURL;
++  },
++});
++
++describe("images a host serves by URL", () => {
++  beforeEach(() => {
++    FakeImage.made = [];
++  });
++
++  it("load by URL without encoding a data URL", async () => {
++    const encoded = vi.fn();
++    const loading = loadFileImage(lazyFile(encoded), create);
++    const [image] = FakeImage.made;
++    expect(image.src).toBe("app://host/a.png?1");
++    expect(image.crossOrigin).toBe("anonymous");
++    image.onload?.();
++    expect(await loading).toBe(image);
++    expect(encoded).not.toHaveBeenCalled();
++  });
++
++  it("fall back to the data URL when the file is gone", async () => {
++    const loading = loadFileImage(
++      lazyFile(() => {}),
++      create,
++    );
++    FakeImage.made[0].onerror?.(new Error("missing"));
++    await vi.waitFor(() => expect(FakeImage.made).toHaveLength(2));
++    const image = FakeImage.made[1];
++    expect(image.src).toBe("data:image/png;base64,AA");
++    expect(image.crossOrigin).toBe(null);
++    image.onload?.();
++    expect(await loading).toBe(image);
++  });
++
++  it("stay cancelled instead of falling back", async () => {
++    const loading = loadFileImage(
++      lazyFile(() => {}),
++      create,
++    );
++    (loading as any).cancel();
++    await expect(loading).rejects.toThrow("cancelled");
++    expect(FakeImage.made).toHaveLength(1);
++  });
++
++  it("load from the data URL when there is no host URL", async () => {
++    const loading = loadFileImage(
++      { dataURL: "data:image/png;base64,BB" as DataURL },
++      create,
++    );
++    expect(FakeImage.made[0].src).toBe("data:image/png;base64,BB");
++    FakeImage.made[0].onload?.();
++    expect(await loading).toBe(FakeImage.made[0]);
++  });
++});
+diff --git a/packages/element/tests/imageZoomRenderer.test.ts b/packages/element/tests/imageZoomRenderer.test.ts
+index 70aa874..597ef81 100644
+--- a/packages/element/tests/imageZoomRenderer.test.ts
++++ b/packages/element/tests/imageZoomRenderer.test.ts
+@@ -72,18 +72,15 @@ const setup = () => {
+ 
+ describe("image zoom cache renderer integration", () => {
+   it("does not queue an original draw while prepared pixels are pending, and exports bypass readiness", () => {
+-    const { config, context, image, draw, element } = setup();
++    const { config, context, image, draw } = setup();
+     let calls = 0;
+     config.imageRenderSourceProvider = () => {
+       calls++;
+       return null;
+     };
+     draw(0.1);
+-    const draws = (
+-      elementWithCanvasCache.get(element)!.canvas.getContext("2d")!
+-        .drawImage as unknown as { mock: { calls: unknown[][] } }
+-    ).mock.calls;
+-    expect(draws.some((args) => args[0] === image)).toBe(false);
++    expect(context.drawImage).not.toHaveBeenCalled();
++    expect(context.fillRect).toHaveBeenLastCalledWith(0, 0, 100, 80);
+     expect(calls).toBe(1);
+     config.isExporting = true;
+     draw(1);
+@@ -101,7 +98,7 @@ describe("image zoom cache renderer integration", () => {
+     );
+   });
+   it("replaces loading pixels with ready pixels at the same zoom without drawing the original", () => {
+-    const { config, image, draw, element } = setup();
++    const { config, context, image, draw, element } = setup();
+     const ready = document.createElement("canvas");
+     ready.width = 80;
+     ready.height = 40;
+@@ -109,12 +106,11 @@ describe("image zoom cache renderer integration", () => {
+     config.imageRenderSourceProvider = () =>
+       pending ? null : (ready as unknown as ImageBitmap);
+     draw(0.1);
+-    const loading = elementWithCanvasCache.get(element);
++    expect(context.drawImage).not.toHaveBeenCalled();
+     pending = false;
+     draw(0.1);
+-    const loaded = elementWithCanvasCache.get(element)!;
+-    expect(loaded).not.toBe(loading);
+-    const context = loaded.canvas.getContext("2d")!;
++    // finished pixels go straight to the scene, without a canvas per image
++    expect(elementWithCanvasCache.get(element)).toBeUndefined();
+     expect(context.drawImage).toHaveBeenLastCalledWith(
+       ready,
+       0,
+diff --git a/packages/excalidraw/components/App.tsx b/packages/excalidraw/components/App.tsx
+index 62d9af5..07788a6 100644
+--- a/packages/excalidraw/components/App.tsx
++++ b/packages/excalidraw/components/App.tsx
+@@ -4,6 +4,8 @@ import React, { useContext } from "react";
+ import { flushSync } from "react-dom";
+ import rough from "roughjs/bin/rough";
+ import { nanoid } from "nanoid";
++import { snapScrollToDevicePixels } from "../renderer/helpers"; // zsviczian
++import { markStaticSceneImages } from "../renderer/staticSceneRegions"; // zsviczian -- partial redraws
+ import { elementWithCanvasCache } from "@excalidraw/element/renderElement"; // zsviczian -- invalidate display-only image sources
+ import {
+   clearImageZoomCache,
+@@ -177,6 +179,8 @@ import {
+   maybeParseEmbedSrc,
+   getEmbedLink,
+   getInitializedImageElements,
++  cancelImageLoad, // zsviczian
++  getNaturalSize, // zsviczian
+   normalizeSVG,
+   updateImageCache as _updateImageCache,
+   getBoundTextElement,
+@@ -718,7 +722,8 @@ class App extends React.Component<AppProps, AppState> {
+   // zsviczian START -- display sources are isolated from files and imageCache
+   private imageRenderSourceProvider:
+     | import("@excalidraw/element/imageRenderSource").ImageRenderSourceProvider
+-    | null = null; // zsviczian -- per-editor readiness
++    | null
++    | undefined; // zsviczian -- per-editor readiness; null when the host has none
+   /** zsviczian -- Install an ephemeral display provider without changing original files. */
+   public setImageRenderSourceProvider = (
+     provider: typeof this.imageRenderSourceProvider,
+@@ -734,6 +739,46 @@ class App extends React.Component<AppProps, AppState> {
+           .filter((id): id is NonNullable<typeof id> => !!id),
+       ),
+     );
++    if (!provider) {
++      // Without prepared pixels every image is drawn from its original.
++      this.ownerWindow.queueMicrotask(() => {
++        if (!this.unmounted && this.imageRenderSourceProvider === null) {
++          this.imageCache.forEach((entry) => entry.deferred?.load());
++        }
++      });
++    }
++  };
++  /** zsviczian -- Originals that arrive during one frame share its redraw. */
++  private settledImages = new Set<FileId>();
++  private onDeferredImageSettled = (fileId: FileId, error?: unknown) => {
++    if (this.unmounted) {
++      return;
++    }
++    if (error) {
++      const size = this.imageCache.get(fileId)?.deferred;
++      const shown =
++        size &&
++        this.imageRenderSourceProvider?.({
++          fileId,
++          pixelWidth: size.naturalWidth,
++          pixelHeight: size.naturalHeight,
++          naturalWidth: size.naturalWidth,
++          naturalHeight: size.naturalHeight,
++          fallback: true,
++        });
++      if (!shown) {
++        this.markImagesErrored(new Map([[fileId, true]]));
++      }
++      return;
++    }
++    this.settledImages.add(fileId);
++    if (this.settledImages.size === 1) {
++      this.ownerWindow.requestAnimationFrame(() => {
++        const ids = this.settledImages;
++        this.settledImages = new Set();
++        this.refreshImageRenderSources(ids);
++      });
++    }
+   };
+   /** zsviczian -- Worker completion invalidates only affected image canvases. */
+   public refreshImageRenderSources = (ids: ReadonlySet<string>) => {
+@@ -747,8 +792,11 @@ class App extends React.Component<AppProps, AppState> {
+         elementWithCanvasCache.delete(element);
+       }
+     }
++    markStaticSceneImages(this.canvas, ids);
++    this.imageNonce++;
+     this.forceUpdate();
+   };
++  private imageNonce = 0;
+ 
+   // zsviczian END
+   private iFrameRefs = new Map<ExcalidrawElement["id"], HTMLIFrameElement>();
+@@ -1943,15 +1991,48 @@ class App extends React.Component<AppProps, AppState> {
+             this.embedsValidationStatus.get(el.id) === true) ||
+           isIframeElement(el),
+       );
++    const { scrollX, scrollY } = snapScrollToDevicePixels(
++      this.state,
++      this.ownerWindow.devicePixelRatio || 1,
++    ); // zsviczian
+ 
+     return (
+-      <>
++      // zsviczian START -- the camera is on these two and not on every mounted embed.
++      // The outer one is its own layer and carries only the scroll, in the whole
++      // device pixels the canvases also use: panning then moves finished pixels
++      // without repainting or blurring them. The inner one carries the zoom, so a
++      // layer is always painted at full resolution; only during a zoom gesture are
++      // its pixels stretched, as the canvas's are. Same stacking level as the
++      // embeds had.
++      <div
++        className="excalidraw__embeddables"
++        style={{
++          position: "absolute",
++          inset: 0,
++          zIndex: 2,
++          pointerEvents: "none",
++          transform: `translate(${scrollX * scale}px, ${scrollY * scale}px)`,
++          willChange: embeddableElements.length ? "transform" : undefined,
++          // Flips on the editor's root when a drag starts and ends. It is only for
++          // Excalidraw's own UI; a fixed value here keeps that from restyling
++          // everything inside every embed.
++          ["--ui-pointerEvents" as any]: POINTER_EVENTS.enabled,
++        }}
++      >
++        <div
++          style={{
++            position: "absolute",
++            inset: 0,
++            transformOrigin: "0 0",
++            transform: `scale(${scale})`,
++            willChange: this.state.shouldCacheIgnoreZoom
++              ? "transform"
++              : undefined,
++          }}
++        >
++        {/* zsviczian END */}
+         {embeddableElements.map((el) => {
+           const renderState = this.getElementRenderState(el);
+-          const { x, y } = sceneCoordsToViewportCoords(
+-            { sceneX: el.x, sceneY: el.y },
+-            this.state,
+-          );
+ 
+           //zsviczian - shouldRenderAllEmbeddables
+           const isVisible = this.shouldRenderAllEmbeddables || isElementInViewport(
+@@ -2097,7 +2178,7 @@ class App extends React.Component<AppProps, AppState> {
+ 
+           // Modify the scale based on el.scale property
+           const [xScale, yScale] = el.scale ?? [1, 1]; //zsviczian
+-          const scaledTransform = `scale(${scale * xScale}, ${scale * yScale})`;
++          const scaledTransform = `scale(${xScale}, ${yScale})`; // the parent carries the zoom
+ 
+           // scale video embeds based on zoom (capped) so that smaller embeds
+           // on canvas when zoomed are still of legible quality
+@@ -2118,17 +2199,12 @@ class App extends React.Component<AppProps, AppState> {
+                 "is-hovered": isHovered,
+               })}
+               style={{
+-                transform: isVisible
+-                  ? `translate(${
+-                      x +
+-                      renderState.offset.x * this.state.zoom.value -
+-                      this.state.offsetLeft
+-                    }px, ${
+-                      y +
+-                      renderState.offset.y * this.state.zoom.value -
+-                      this.state.offsetTop
+-                    }px) ${scaledTransform /*zsviczian*/}`
+-                  : "none",
++                // zsviczian -- the camera is on the parent, and `display` alone hides
++                // an embed: resetting its size and position too restyled the page
++                // for each embed that scrolled in or out
++                transform: `translate(${el.x + renderState.offset.x}px, ${
++                  el.y + renderState.offset.y
++                }px) ${scaledTransform /*zsviczian*/}`,
+                 display: isVisible ? "block" : "none",
+                 opacity:
+                   renderState.opacity *
+@@ -2159,9 +2235,9 @@ class App extends React.Component<AppProps, AppState> {
+                 }}*/
+                 className="excalidraw__embeddable-container__inner"
+                 style={{
+-                  width: isVisible ? `${el.width / xScale}px` : 0,
+-                  height: isVisible ? `${el.height / yScale}px` : 0,
+-                  transform: isVisible ? `rotate(${el.angle}rad)` : "none",
++                  width: `${el.width / xScale}px`,
++                  height: `${el.height / yScale}px`,
++                  transform: `rotate(${el.angle}rad)`,
+                   pointerEvents: isActive
+                     ? POINTER_EVENTS.enabled
+                     : POINTER_EVENTS.disabled,
+@@ -2242,7 +2318,8 @@ class App extends React.Component<AppProps, AppState> {
+             </div>
+           );
+         })}
+-      </>
++        </div>
++      </div>
+     );
+   }
+ 
+@@ -2834,6 +2911,7 @@ class App extends React.Component<AppProps, AppState> {
+                                 : visibleElements
+                             }
+                             canvasNonce={canvasNonce}
++                            imageNonce={this.imageNonce} // zsviczian -- display pixels
+                             selectionNonce={
+                               this.state.selectionElement?.versionNonce
+                             }
+@@ -4031,8 +4109,8 @@ class App extends React.Component<AppProps, AppState> {
+       if (isInitializedImageElement(element) && files[element.fileId]) {
+         //zsviczian cancel any pending image load promises to avoid memory leaks
+         const cacheData = this.imageCache.get(element.fileId);
+-        if (cacheData && cacheData.image instanceof Promise && typeof (cacheData.image as any).cancel === "function") {
+-          (cacheData.image as any).cancel();
++        if (cacheData) {
++          cancelImageLoad(cacheData);
+         }
+ 
+         this.imageCache.delete(element.fileId);
+@@ -4181,11 +4259,7 @@ class App extends React.Component<AppProps, AppState> {
+     this.files = {};
+ 
+     //zsviczian
+-    for (const data of this.imageCache.values()) {
+-      if (data.image instanceof Promise && typeof (data.image as any).cancel === "function") {
+-        (data.image as any).cancel();
+-      }
+-    }
++    this.imageCache.forEach(cancelImageLoad);
+ 
+     this.imageCache.clear();
+     this.resizeObserver?.disconnect();
+@@ -5913,7 +5987,8 @@ class App extends React.Component<AppProps, AppState> {
+     fileIds: readonly FileId[],
+   ): Promise<void> => {
+     const pendingImages = fileIds.flatMap((fileId) => {
+-      const image = this.imageCache.get(fileId)?.image;
++      const entry = this.imageCache.get(fileId);
++      const image = entry?.deferred ? undefined : entry?.image;
+       return image &&
+         typeof (image as Promise<HTMLImageElement>).then === "function"
+         ? [image as Promise<HTMLImageElement>]
+@@ -12050,9 +12125,9 @@ class App extends React.Component<AppProps, AppState> {
+               const crop = croppingElement.crop;
+               const image =
+                 isInitializedImageElement(croppingElement) &&
+-                this.imageCache.get(croppingElement.fileId)?.image;
++                getNaturalSize(this.imageCache.get(croppingElement.fileId)); // zsviczian
+ 
+-              if (image && !(image instanceof Promise)) {
++              if (image) {
+                 const uncroppedSize =
+                   getUncroppedWidthAndHeight(croppingElement);
+                 const instantDragOffset = vector(
+@@ -13899,6 +13974,14 @@ class App extends React.Component<AppProps, AppState> {
+       fileIds: elements.map((element) => element.fileId),
+       files,
+       createImage: () => new this.ownerWindow.Image(), // zsviczian -- decode images in the mounted editor realm, upstream #11974 follow-up
++      // zsviczian -- prepared pixels stand in for originals nobody needs yet
++      deferral:
++        this.imageRenderSourceProvider === null
++          ? undefined
++          : {
++              ownerDocument: this.ownerDocument,
++              onSettled: this.onDeferredImageSettled,
++            },
+     });
+ 
+     // zsviczian START -- an Obsidian popout may unmount while image decoding is pending
+@@ -13911,25 +13994,29 @@ class App extends React.Component<AppProps, AppState> {
+     // zsviczian END
+ 
+     if (erroredFiles.size) {
+-      this.store.scheduleAction(CaptureUpdateAction.NEVER);
+-      this.scene.replaceAllElements(
+-        this.scene.getElementsIncludingDeleted().map((element) => {
+-          if (
+-            isInitializedImageElement(element) &&
+-            erroredFiles.has(element.fileId)
+-          ) {
+-            return newElementWith(element, {
+-              status: "error",
+-            });
+-          }
+-          return element;
+-        }),
+-      );
++      this.markImagesErrored(erroredFiles);
+     }
+ 
+     return { updatedFiles, erroredFiles };
+   };
+ 
++  private markImagesErrored = (erroredFiles: ReadonlyMap<FileId, true>) => {
++    this.store.scheduleAction(CaptureUpdateAction.NEVER);
++    this.scene.replaceAllElements(
++      this.scene.getElementsIncludingDeleted().map((element) => {
++        if (
++          isInitializedImageElement(element) &&
++          erroredFiles.has(element.fileId)
++        ) {
++          return newElementWith(element, {
++            status: "error",
++          });
++        }
++        return element;
++      }),
++    );
++  };
++
+   /** adds new images to imageCache and re-renders if needed */
+   private addNewImagesToImageCache = async (
+     imageElements: InitializedExcalidrawImageElement[] = getInitializedImageElements(
+@@ -14517,9 +14604,10 @@ class App extends React.Component<AppProps, AppState> {
+ 
+     const image =
+       isInitializedImageElement(newElement) &&
+-      this.imageCache.get(newElement.fileId)?.image;
+-    const aspectRatio =
+-      image && !(image instanceof Promise) ? image.width / image.height : null;
++      getNaturalSize(this.imageCache.get(newElement.fileId)); // zsviczian
++    const aspectRatio = image
++      ? image.naturalWidth / image.naturalHeight
++      : null;
+ 
+     this.maybeCacheReferenceSnapPoints(event, [newElement]);
+ 
+@@ -14626,13 +14714,12 @@ class App extends React.Component<AppProps, AppState> {
+ 
+       const image =
+         isInitializedImageElement(croppingElement) &&
+-        this.imageCache.get(croppingElement.fileId)?.image;
++        getNaturalSize(this.imageCache.get(croppingElement.fileId)); // zsviczian
+ 
+       if (
+         croppingAtStateStart &&
+         isImageElement(croppingAtStateStart) &&
+-        image &&
+-        !(image instanceof Promise)
++        image
+       ) {
+         const [gridX, gridY] = getGridPoint(
+           pointerCoords.x,
+diff --git a/packages/excalidraw/components/canvases/InteractiveCanvas.tsx b/packages/excalidraw/components/canvases/InteractiveCanvas.tsx
+index ea83056..7d9c238 100644
+--- a/packages/excalidraw/components/canvases/InteractiveCanvas.tsx
++++ b/packages/excalidraw/components/canvases/InteractiveCanvas.tsx
+@@ -137,7 +137,10 @@ const InteractiveCanvas = (props: InteractiveCanvasProps) => {
+       remotePointerButton.set(socketId, user.button);
+     });
+ 
+-    const selectionColor = getSelectionColor(props.containerRef?.current);
++    // zsviczian -- reading a computed style forces a style pass over every embed,
++    // so only do it when something is drawn with the color
++    let selectionColor: string | undefined;
++    const container = props.containerRef?.current;
+ 
+     rendererParams.current = {
+       app: props.app,
+@@ -154,7 +157,12 @@ const InteractiveCanvas = (props: InteractiveCanvasProps) => {
+         remoteSelectedElementIds,
+         remotePointerUsernames,
+         remotePointerUserStates,
+-        selectionColor,
++        get selectionColor() {
++          return (selectionColor ??= getSelectionColor(container));
++        },
++        set selectionColor(color) {
++          selectionColor = color;
++        },
+         renderScrollbars: props.renderScrollbars,
+         // NOTE not memoized on so we don't rerender on cursor move
+         lastViewportPosition: props.app.viewport.lastPosition,
+diff --git a/packages/excalidraw/components/canvases/StaticCanvas.tsx b/packages/excalidraw/components/canvases/StaticCanvas.tsx
+index a700ab4..b053c11 100644
+--- a/packages/excalidraw/components/canvases/StaticCanvas.tsx
++++ b/packages/excalidraw/components/canvases/StaticCanvas.tsx
+@@ -9,6 +9,7 @@ import type {
+ 
+ import { isRenderThrottlingEnabled } from "../../reactUtils";
+ import { renderStaticScene } from "../../renderer/staticScene";
++import { invalidateStaticScene } from "../../renderer/staticSceneRegions"; // zsviczian -- partial redraws
+ 
+ import type {
+   RenderableElementsMap,
+@@ -24,6 +25,7 @@ type StaticCanvasProps = {
+   allElementsMap: NonDeletedSceneElementsMap;
+   visibleElements: readonly NonDeletedExcalidrawElement[];
+   canvasNonce: string;
++  imageNonce: number; // zsviczian -- display pixels changed, elements did not
+   selectionNonce: number | undefined;
+   scale: number;
+   appState: StaticCanvasAppState;
+@@ -39,8 +41,22 @@ const StaticCanvas = (props: StaticCanvasProps) => {
+     props.canvas.style.height = `${props.appState.height}px`;
+     props.canvas.width = props.appState.width * props.scale;
+     props.canvas.height = props.appState.height * props.scale;
++    invalidateStaticScene(props.canvas); // zsviczian -- resizing cleared it
+   }, [props.appState.height, props.appState.width, props.canvas, props.scale]);
+ 
++  // zsviczian START -- a lost GPU context loses the pixels a partial redraw keeps
++  useEffect(() => {
++    const { canvas } = props;
++    const invalidate = () => invalidateStaticScene(canvas);
++    canvas.addEventListener("contextlost", invalidate);
++    canvas.addEventListener("contextrestored", invalidate);
++    return () => {
++      canvas.removeEventListener("contextlost", invalidate);
++      canvas.removeEventListener("contextrestored", invalidate);
++    };
++  }, [props.canvas]); // eslint-disable-line react-hooks/exhaustive-deps
++  // zsviczian END
++
+   useEffect(() => {
+     const wrapper = wrapperRef.current;
+     if (!wrapper) {
+@@ -66,6 +82,7 @@ const StaticCanvas = (props: StaticCanvasProps) => {
+         visibleElements: props.visibleElements,
+         appState: props.appState,
+         renderConfig: props.renderConfig,
++        canvasNonce: props.canvasNonce, // zsviczian -- partial redraws
+       },
+       isRenderThrottlingEnabled(),
+     );
+@@ -115,6 +132,7 @@ const areEqual = (
+ ) => {
+   if (
+     prevProps.canvasNonce !== nextProps.canvasNonce ||
++    prevProps.imageNonce !== nextProps.imageNonce || // zsviczian
+     prevProps.scale !== nextProps.scale ||
+     // we need to memoize on elementsMap because they may have renewed
+     // even if canvasNonce didn't change (e.g. we filter elements out based
+diff --git a/packages/excalidraw/fonts/Fonts.ts b/packages/excalidraw/fonts/Fonts.ts
+index f16a76a..2e9ee27 100644
+--- a/packages/excalidraw/fonts/Fonts.ts
++++ b/packages/excalidraw/fonts/Fonts.ts
+@@ -22,6 +22,8 @@ import { ShapeCache } from "@excalidraw/element";
+ 
+ import { isTextElement } from "@excalidraw/element";
+ 
++import { invalidateAllStaticScenes } from "../renderer/staticSceneRegions";
++
+ import type {
+   ExcalidrawElement,
+   ExcalidrawTextElement,
+@@ -154,6 +156,7 @@ export class Fonts {
+     }
+ 
+     if (didUpdate) {
++      invalidateAllStaticScenes(); // zsviczian -- text pixels changed without a version
+       this.scene.triggerUpdate();
+     }
+   };
+diff --git a/packages/excalidraw/renderer/canvasClears.ts b/packages/excalidraw/renderer/canvasClears.ts
+new file mode 100644
+index 0000000..477911e
+--- /dev/null
++++ b/packages/excalidraw/renderer/canvasClears.ts
+@@ -0,0 +1,49 @@
++/**
++ * zsviczian -- Leave an overlay canvas alone while it stays empty.
++ * Author: WolfExplode. Clearing a canvas makes the browser submit all of it to
++ * the GPU again, and wait, even if it was blank. The interactive canvas usually is
++ * blank while panning and zooming, so that doubled the canvas cost of a frame.
++ */
++const DRAWING_METHODS = [
++  "drawImage",
++  "fill",
++  "fillRect",
++  "fillText",
++  "putImageData",
++  "stroke",
++  "strokeRect",
++  "strokeText",
++] as const;
++
++const tracked = new WeakSet<CanvasRenderingContext2D>();
++
++/** From now on, `clearRect` on this canvas does nothing until something is drawn. */
++export const skipRedundantClears = (canvas: HTMLCanvasElement) => {
++  const context = canvas.getContext("2d");
++  if (!context || tracked.has(context)) {
++    return;
++  }
++  tracked.add(context);
++  // unknown until the first clear
++  let blank = false;
++  for (const name of DRAWING_METHODS) {
++    const draw = context[name] as (...args: unknown[]) => void;
++    (context as any)[name] = (...args: unknown[]) => {
++      blank = false;
++      draw.apply(context, args);
++    };
++  }
++  const clear = context.clearRect;
++  context.clearRect = (x, y, width, height) => {
++    if (blank) {
++      return;
++    }
++    clear.call(context, x, y, width, height);
++    const { a, d } = context.getTransform();
++    blank =
++      x <= 0 &&
++      y <= 0 &&
++      (x + width) * a >= canvas.width - 0.01 &&
++      (y + height) * d >= canvas.height - 0.01;
++  };
++};
+diff --git a/packages/excalidraw/renderer/interactiveScene.ts b/packages/excalidraw/renderer/interactiveScene.ts
+index a6188b5..bd3738e 100644
+--- a/packages/excalidraw/renderer/interactiveScene.ts
++++ b/packages/excalidraw/renderer/interactiveScene.ts
+@@ -97,6 +97,8 @@ import {
+   getTextBoxPadding,
+ } from "../textAutoResizeHandle";
+ 
++import { skipRedundantClears } from "./canvasClears"; // zsviczian
++
+ import {
+   bootstrapCanvas,
+   fillCircle,
+@@ -1699,6 +1701,7 @@ const _renderInteractiveScene = ({
+   );
+   let nextAnimationState = animationState;
+ 
++  skipRedundantClears(canvas); // zsviczian -- usually empty while panning
+   const context = bootstrapCanvas({
+     canvas,
+     scale,
+@@ -2217,10 +2220,12 @@ export const renderInteractiveScene = <
+ >(
+   renderConfig: InteractiveSceneRenderConfig,
+ ): ReturnType<U> => {
+-  renderConfig.renderConfig.selectionColor = getHostAwareHighlightColor(
+-    renderConfig.appState,
+-    renderConfig.renderConfig.selectionColor,
+-  ); // zsviczian -- preserve CSS selection colors unless the host supplies a scene-aware override
++  if (hasObsidianCommonHost()) {
++    renderConfig.renderConfig.selectionColor = getHostAwareHighlightColor(
++      renderConfig.appState,
++      "",
++    );
++  } // zsviczian -- preserve CSS selection colors unless the host supplies a scene-aware override
+   const ret = _renderInteractiveScene(renderConfig);
+   renderConfig.callback(ret);
+   return ret as ReturnType<U>;
+diff --git a/packages/excalidraw/renderer/staticScene.ts b/packages/excalidraw/renderer/staticScene.ts
+index 28b302f..b95596e 100644
+--- a/packages/excalidraw/renderer/staticScene.ts
++++ b/packages/excalidraw/renderer/staticScene.ts
+@@ -48,6 +48,13 @@ import {
+   snapScrollToDevicePixels,
+ } from "./helpers";
+ 
++import {
++  beginStaticSceneRegion,
++  updateStaticSceneRegion,
++} from "./staticSceneRegions"; // zsviczian -- partial redraws on dense Boards
++
++import type { DeviceRect } from "./staticSceneRegions";
++
+ import type {
+   StaticCanvasRenderConfig,
+   StaticSceneRenderConfig,
+@@ -119,11 +126,23 @@ const strokeGrid = (
+     const center = wholeWidth % 2 ? 0.5 : 0;
+     return {
+       position:
+-        (Math.round(position * devicePixels - center) + center) / devicePixels,
++        // zsviczian -- a line midway between two pixels must round the same way at
++        // every scroll, whatever the floating-point error; hence the small bias
++        (Math.round(position * devicePixels - center + 1e-4) + center) /
++        devicePixels,
+       lineWidth: wholeWidth / devicePixels,
+     };
+   };
+ 
++  // zsviczian START -- start dashes from the scene, not from the viewport edge, so
++  // they stay put while panning and a shifted canvas matches a fresh one
++  const setDash = (isBold: boolean, lineWidth: number, start: number) => {
++    const lineDash = [lineWidth * 3, spaceWidth + (lineWidth + spaceWidth)];
++    context.setLineDash(isBold ? [] : lineDash);
++    context.lineDashOffset = isBold ? 0 : start % (lineDash[0] + lineDash[1]);
++  };
++  // zsviczian END
++
+   context.save();
+ 
+   // vertical lines
+@@ -138,10 +157,9 @@ const strokeGrid = (
+ 
+       const { position, lineWidth } = snap(x, isBold ? 4 : 1);
+       context.lineWidth = lineWidth;
+-      const lineDash = [lineWidth * 3, spaceWidth + (lineWidth + spaceWidth)];
+ 
+       context.beginPath();
+-      context.setLineDash(isBold ? [] : lineDash);
++      setDash(isBold, lineWidth, offsetY - gridSize - scrollY); // zsviczian
+       context.strokeStyle = isBold ? bold : regular; //zsviczian
+       context.moveTo(position, offsetY - gridSize);
+       context.lineTo(position, Math.ceil(offsetY + height + gridSize * 2));
+@@ -159,10 +177,9 @@ const strokeGrid = (
+ 
+       const { position, lineWidth } = snap(y, isBold ? 4 : 1);
+       context.lineWidth = lineWidth;
+-      const lineDash = [lineWidth * 3, spaceWidth + (lineWidth + spaceWidth)];
+ 
+       context.beginPath();
+-      context.setLineDash(isBold ? [] : lineDash);
++      setDash(isBold, lineWidth, offsetX - gridSize - scrollX); // zsviczian
+       context.strokeStyle = isBold ? bold : regular; //zsviczian
+       context.moveTo(offsetX - gridSize, position);
+       context.lineTo(Math.ceil(offsetX + width + gridSize * 2), position);
+@@ -291,10 +308,11 @@ const _renderStaticScene = ({
+   rc,
+   elementsMap,
+   allElementsMap,
+-  visibleElements,
++  visibleElements: allVisibleElements, // zsviczian -- may be narrowed to a region
+   scale,
+   appState: unsnappedAppState,
+   renderConfig,
++  canvasNonce,
+ }: StaticSceneRenderConfig) => {
+   if (canvas === null) {
+     return;
+@@ -315,6 +333,66 @@ const _renderStaticScene = ({
+     scale,
+   );
+ 
++  // zsviczian START -- keep finished pixels and draw only what changed
++  const region =
++    isExporting || canvasNonce === undefined
++      ? null
++      : updateStaticSceneRegion({
++          canvas,
++          rc,
++          elementsMap,
++          allElementsMap,
++          visibleElements: allVisibleElements,
++          scale,
++          appState,
++          renderConfig,
++          canvasNonce,
++        });
++  const visibleElements = region?.elements ?? allVisibleElements;
++  if (
++    region &&
++    !region.dx &&
++    !region.dy &&
++    !region.zoomed &&
++    !region.rects.length
++  ) {
++    return;
++  }
++  if (!isExporting) {
++    // lets a host that copies these pixels skip frames where they are unchanged
++    const counted = canvas as HTMLCanvasElement & {
++      sceneRenderCount?: number;
++      sceneContentCount?: number;
++      sceneCamera?: string;
++      sceneDamage?: readonly DeviceRect[] | null;
++    };
++    // the camera these pixels show, which can be a frame behind the app state
++    const devicePixels = appState.zoom.value * scale;
++    counted.sceneCamera = [
++      Math.round(appState.scrollX * devicePixels),
++      Math.round(appState.scrollY * devicePixels),
++      appState.zoom.value,
++    ].join();
++    counted.sceneRenderCount = (counted.sceneRenderCount ?? 0) + 1;
++    if (!region?.scrolled) {
++      // drawn again rather than only scrolled by whole device pixels
++      counted.sceneContentCount = (counted.sceneContentCount ?? 0) + 1;
++      // where, in device pixels; null means anywhere
++      counted.sceneDamage = region && !region.zoomed ? region.rects : null;
++    }
++  }
++  if (region) {
++    beginStaticSceneRegion(canvas, region);
++    if (!region.rects.length) {
++      canvas.getContext("2d")!.restore();
++      return; // the finished pixels covered all of it
++    }
++  } else if (canvasNonce !== undefined) {
++    // a draw that threw may have left a region's clip behind
++    canvas.getContext("2d")?.reset?.();
++  }
++  // zsviczian END
++
+   const context = bootstrapCanvas({
+     canvas,
+     scale,
+@@ -543,6 +621,10 @@ const _renderStaticScene = ({
+       console.error(error);
+     }
+   });
++
++  if (region) {
++    context.restore(); // zsviczian -- pairs with beginStaticSceneRegion
++  }
+ };
+ 
+ /** throttled to animation framerate */
+diff --git a/packages/excalidraw/renderer/staticSceneRegions.ts b/packages/excalidraw/renderer/staticSceneRegions.ts
+new file mode 100644
+index 0000000..4a66138
+--- /dev/null
++++ b/packages/excalidraw/renderer/staticSceneRegions.ts
+@@ -0,0 +1,548 @@
++/**
++ * zsviczian -- Redraw only what changed on dense reference Boards.
++ * Author: WolfExplode. Drawing thousands of images again for every pan or drag
++ * frame is the main cost there. Scroll is already snapped to whole device pixels
++ * (`snapScrollToDevicePixels`), so an unchanged scene can be shifted in place
++ * without resampling and only the exposed strips and edited elements drawn.
++ *
++ * Anything this cannot account for returns null, which means a full redraw.
++ */
++import {
++  getBoundTextElement,
++  getElementBounds,
++  getUncroppedImageElement,
++  isFrameLikeElement,
++  isImageElement,
++} from "@excalidraw/element";
++
++import type {
++  ExcalidrawElement,
++  NonDeletedExcalidrawElement,
++} from "@excalidraw/element/types";
++
++import type { StaticSceneRenderConfig } from "../scene/types";
++
++/** Device pixels, integer edges, so clipping to one never antialiases. */
++export type DeviceRect = readonly [
++  x1: number,
++  y1: number,
++  x2: number,
++  y2: number,
++];
++
++interface Entry {
++  version: number;
++  versionNonce: number;
++  /** pixels that change without an element version */
++  image: unknown;
++  validated: boolean | undefined;
++  linkHidden: boolean;
++  cropping: boolean;
++  bounds: readonly [number, number, number, number];
++  order: number;
++}
++
++interface Snapshot {
++  width: number;
++  height: number;
++  scale: number;
++  zoom: number;
++  scrollX: number;
++  scrollY: number;
++  epoch: number;
++  nonce: string | undefined;
++  settings: readonly unknown[];
++  /** drawn during a zoom gesture, when some elements keep pixels of another zoom */
++  stretchable: boolean;
++  entries: Map<string, Entry>;
++}
++
++export interface StaticSceneRegion {
++  /** whole device pixels to shift the existing canvas by */
++  dx: number;
++  dy: number;
++  rects: DeviceRect[];
++  elements: NonDeletedExcalidrawElement[];
++  /** nothing changed but the scroll, so pixels that stay in view are the same */
++  scrolled?: boolean;
++  /** finished pixels from another zoom, and where they land */
++  zoomed?: { source: HTMLCanvasElement; x: number; y: number; ratio: number };
++}
++
++interface Camera {
++  zoom: number;
++  scrollX: number;
++  scrollY: number;
++}
++
++/** A zoom gesture stretches finished pixels until Excalidraw says it ended. */
++interface ZoomGesture {
++  source: HTMLCanvasElement;
++  /** the camera `source` was drawn with */
++  base: Camera;
++  /** the camera the canvas shows now */
++  shown: Camera;
++  /** share of the canvas that `source` did not cover last time */
++  exposed: number;
++  snapshot: Snapshot;
++}
++
++const snapshots = new WeakMap<HTMLCanvasElement, Snapshot>();
++const gestures = new WeakMap<HTMLCanvasElement, ZoomGesture>();
++const pendingImages = new WeakMap<HTMLCanvasElement, Set<string>>();
++let epoch = 0;
++
++/** Above this share of the canvas a full redraw is simpler and no slower. */
++const MAX_COVERAGE = 0.6;
++const MAX_RECTS = 24;
++/** Beyond this magnification a zoom gesture draws the scene again, sharply. */
++const MAX_STRETCH = 2.05;
++/** Zooming out keeps its own finished edges once they reach this share. */
++const MAX_EXPOSED = 0.15;
++
++/** The canvas lost or never had the last scene's pixels. */
++export const invalidateStaticScene = (canvas: HTMLCanvasElement) => {
++  snapshots.delete(canvas);
++  gestures.delete(canvas);
++};
++
++/** Pixels of any element may have changed without a version, e.g. a font loaded. */
++export const invalidateAllStaticScenes = () => {
++  epoch++;
++};
++
++/** Display pixels of these files changed, but no element did. */
++export const markStaticSceneImages = (
++  canvas: HTMLCanvasElement,
++  fileIds: ReadonlySet<string>,
++) => {
++  let pending = pendingImages.get(canvas);
++  if (!pending) {
++    pending = new Set();
++    pendingImages.set(canvas, pending);
++  }
++  for (const id of fileIds) {
++    pending.add(id);
++  }
++};
++
++const isSupported = ({
++  visibleElements,
++  appState,
++  renderConfig,
++}: StaticSceneRenderConfig) =>
++  !renderConfig.isExporting &&
++  !renderConfig.elementsPendingErasure.size &&
++  !renderConfig.pendingFlowchartNodes?.length &&
++  !renderConfig.elementRenderOverrides?.size &&
++  !appState.frameToHighlight &&
++  appState.openDialog?.name !== "elementLinkSelector" &&
++  !visibleElements.some(
++    (element) => element.frameId || isFrameLikeElement(element),
++  );
++
++/** Everything besides elements and camera that decides how the scene is drawn. */
++const getSettings = ({
++  appState,
++  renderConfig,
++}: StaticSceneRenderConfig): readonly unknown[] => [
++  appState.theme,
++  appState.viewBackgroundColor,
++  appState.currentHoveredFontFamily,
++  appState.linkOpacity,
++  renderConfig.imageCache,
++  renderConfig.imageRenderSourceProvider,
++  renderConfig.renderLinks,
++  renderConfig.isHighlighterPenDrawing,
++  renderConfig.canvasBackgroundColor,
++  renderConfig.renderGrid,
++  // the grid follows the scene, so only its look matters here
++  ...(renderConfig.renderGrid
++    ? [
++        appState.gridSize,
++        appState.gridStep,
++        appState.gridColor?.Bold,
++        appState.gridColor?.Regular,
++        appState.gridDirection?.horizontal,
++        appState.gridDirection?.vertical,
++      ]
++    : []),
++];
++
++const getPaddedBounds = (
++  element: NonDeletedExcalidrawElement,
++  cropping: boolean,
++  { elementsMap, appState, scale }: StaticSceneRenderConfig,
++): Entry["bounds"] => {
++  const zoom = appState.zoom.value;
++  let [x1, y1, x2, y2] = getElementBounds(element, elementsMap);
++  const include = (other: ExcalidrawElement) => {
++    const [ox1, oy1, ox2, oy2] = getElementBounds(other, elementsMap);
++    x1 = Math.min(x1, ox1);
++    y1 = Math.min(y1, oy1);
++    x2 = Math.max(x2, ox2);
++    y2 = Math.max(y2, oy2);
++  };
++  // drawn together with its container, and may be wider than it
++  const boundText = getBoundTextElement(element, elementsMap);
++  if (boundText) {
++    include(boundText);
++  }
++  // the crop editor shows the hidden part of the image around it
++  if (cropping && isImageElement(element)) {
++    include(getUncroppedImageElement(element, elementsMap));
++  }
++  // antialiased edges, strokes and arrowheads, then the link icon beside it
++  let pad = 2 / (zoom * scale);
++  if (!isImageElement(element)) {
++    pad += 40 + element.strokeWidth * 12;
++  }
++  if (element.type === "text") {
++    pad += element.fontSize;
++  }
++  if (element.link || element.hasTextLink) {
++    pad += 60 / zoom;
++  }
++  return [x1 - pad, y1 - pad, x2 + pad, y2 + pad];
++};
++
++const sameSettings = (a: readonly unknown[], b: readonly unknown[]) =>
++  a.length === b.length && a.every((value, i) => Object.is(value, b[i]));
++
++const copyCanvas = (canvas: HTMLCanvasElement, into?: HTMLCanvasElement) => {
++  const copy = into ?? canvas.ownerDocument.createElement("canvas");
++  copy.width = canvas.width;
++  copy.height = canvas.height;
++  copy.getContext("2d")!.drawImage(canvas, 0, 0);
++  return copy;
++};
++
++/**
++ * While `shouldCacheIgnoreZoom` marks a zoom gesture, stretches the finished
++ * scene and draws only what zooming out exposed. The gesture's end changes that
++ * flag, which draws the whole scene again at full quality.
++ */
++const updateZoomGesture = (
++  config: StaticSceneRenderConfig,
++): StaticSceneRegion | null => {
++  const { canvas, scale, visibleElements, appState } = config;
++  if (!canvas) {
++    return null;
++  }
++  const { value: zoom } = appState.zoom;
++  const { width, height } = canvas;
++  let gesture = gestures.get(canvas);
++  gestures.delete(canvas);
++  const snapshot = gesture?.snapshot ?? snapshots.get(canvas);
++  if (
++    !appState.shouldCacheIgnoreZoom ||
++    !snapshot ||
++    (!gesture && snapshot.zoom === zoom) ||
++    appState.croppingElementId ||
++    snapshot.epoch !== epoch ||
++    snapshot.nonce !== config.canvasNonce ||
++    snapshot.width !== width ||
++    snapshot.height !== height ||
++    snapshot.scale !== scale ||
++    !sameSettings(snapshot.settings, getSettings(config)) ||
++    !isSupported(config)
++  ) {
++    return null;
++  }
++  const camera = { zoom, scrollX: appState.scrollX, scrollY: appState.scrollY };
++  if (!gesture) {
++    const { zoom, scrollX, scrollY } = snapshot;
++    const base = { zoom, scrollX, scrollY };
++    gesture = {
++      source: copyCanvas(canvas),
++      base,
++      shown: base,
++      exposed: 0,
++      snapshot,
++    };
++  } else if (gesture.exposed > MAX_EXPOSED) {
++    copyCanvas(canvas, gesture.source);
++    gesture.base = gesture.shown;
++  }
++  const { base, source } = gesture;
++  const ratio = zoom / base.zoom;
++  if (ratio > MAX_STRETCH) {
++    return null;
++  }
++
++  const toDevice = zoom * scale;
++  const x = (camera.scrollX - base.scrollX) * toDevice;
++  const y = (camera.scrollY - base.scrollY) * toDevice;
++  // the stretched edge is blended, so draw its outermost pixel again
++  const inset = (edge: number, size: number) =>
++    Math.max(0, Math.min(size, edge));
++  const left = x > -0.01 && x < 0.01 ? 0 : inset(Math.ceil(x) + 1, width);
++  const top = y > -0.01 && y < 0.01 ? 0 : inset(Math.ceil(y) + 1, height);
++  const right = inset(Math.floor(x + width * ratio) - 1, width);
++  const bottom = inset(Math.floor(y + height * ratio) - 1, height);
++  if (left >= right || top >= bottom) {
++    return null;
++  }
++  const rects = (
++    [
++      [0, 0, width, top],
++      [0, bottom, width, height],
++      [0, top, left, bottom],
++      [right, top, width, bottom],
++    ] as DeviceRect[]
++  ).filter(([x1, y1, x2, y2]) => x1 < x2 && y1 < y2);
++
++  gesture.shown = camera;
++  gesture.exposed =
++    1 - ((right - left) * (bottom - top)) / Math.max(1, width * height);
++  gestures.set(canvas, gesture);
++  snapshots.delete(canvas);
++
++  const elements = rects.length
++    ? visibleElements.filter((element) => {
++        const [x1, y1, x2, y2] = getPaddedBounds(element, false, config);
++        return (
++          (x1 + camera.scrollX) * toDevice < left ||
++          (y1 + camera.scrollY) * toDevice < top ||
++          (x2 + camera.scrollX) * toDevice > right ||
++          (y2 + camera.scrollY) * toDevice > bottom
++        );
++      })
++    : [];
++  return { dx: 0, dy: 0, rects, elements, zoomed: { source, x, y, ratio } };
++};
++
++/**
++ * Compares the scene with what `canvas` last showed, remembers the new one, and
++ * returns the part to draw. Call exactly once per render.
++ */
++export const updateStaticSceneRegion = (
++  config: StaticSceneRenderConfig,
++): StaticSceneRegion | null => {
++  const { canvas, scale, visibleElements, appState, renderConfig } = config;
++  if (!canvas || renderConfig.isExporting) {
++    return null;
++  }
++  const zoomed = updateZoomGesture(config);
++  if (zoomed) {
++    return zoomed;
++  }
++  const previous = snapshots.get(canvas);
++  const images = pendingImages.get(canvas);
++  pendingImages.delete(canvas);
++
++  if (!isSupported(config)) {
++    snapshots.delete(canvas);
++    return null;
++  }
++
++  const zoom = appState.zoom.value;
++  const next: Snapshot = {
++    width: canvas.width,
++    height: canvas.height,
++    scale,
++    zoom,
++    scrollX: appState.scrollX,
++    scrollY: appState.scrollY,
++    epoch,
++    nonce: config.canvasNonce,
++    settings: getSettings(config),
++    stretchable: appState.shouldCacheIgnoreZoom,
++    entries: new Map(),
++  };
++  snapshots.set(canvas, next);
++
++  // entries hold zoom-dependent padding
++  const reusable = previous?.zoom === zoom && previous.scale === scale;
++  const damaged: Entry["bounds"][] = [];
++  let edited = false;
++  let repainted = false;
++  let lastOrder = -1;
++  let reordered = false;
++
++  visibleElements.forEach((element, order) => {
++    const cropping = element.id === appState.croppingElementId;
++    const old = reusable ? previous.entries.get(element.id) : undefined;
++    const image =
++      isImageElement(element) && element.fileId
++        ? renderConfig.imageCache.get(element.fileId)?.image
++        : undefined;
++    const validated = renderConfig.embedsValidationStatus.get(element.id);
++    const linkHidden =
++      !!(element.link || element.hasTextLink) &&
++      !!appState.selectedElementIds[element.id];
++    const sameElement =
++      !!old &&
++      old.version === element.version &&
++      old.versionNonce === element.versionNonce &&
++      old.cropping === cropping;
++    const entry: Entry = {
++      version: element.version,
++      versionNonce: element.versionNonce,
++      image,
++      validated,
++      linkHidden,
++      cropping,
++      bounds: sameElement
++        ? old.bounds
++        : getPaddedBounds(element, cropping, config),
++      order,
++    };
++    next.entries.set(element.id, entry);
++
++    if (!old) {
++      damaged.push(entry.bounds);
++      return;
++    }
++    if (!sameElement) {
++      edited = true;
++      damaged.push(old.bounds, entry.bounds);
++      return;
++    }
++    if (old.order < lastOrder) {
++      reordered = true;
++    }
++    lastOrder = old.order;
++    if (
++      old.image !== image ||
++      old.validated !== validated ||
++      old.linkHidden !== linkHidden ||
++      (isImageElement(element) && element.fileId && images?.has(element.fileId))
++    ) {
++      repainted = true;
++      damaged.push(entry.bounds);
++    }
++  });
++
++  if (
++    !previous ||
++    !reusable ||
++    reordered ||
++    previous.epoch !== next.epoch ||
++    previous.width !== next.width ||
++    previous.height !== next.height ||
++    previous.stretchable !== next.stretchable ||
++    !sameSettings(previous.settings, next.settings)
++  ) {
++    return null;
++  }
++
++  for (const [id, old] of previous.entries) {
++    if (!next.entries.has(id)) {
++      damaged.push(old.bounds);
++      // still in the scene means it only scrolled away
++      edited ||= !config.elementsMap.has(id);
++    }
++  }
++  // The scene announced a change that no visible element explains. That includes
++  // an insert, which looks the same here as an element scrolling into view.
++  if (previous.nonce !== next.nonce && !edited) {
++    return null;
++  }
++
++  const exactX = (next.scrollX - previous.scrollX) * zoom * scale;
++  const exactY = (next.scrollY - previous.scrollY) * zoom * scale;
++  const dx = Math.round(exactX);
++  const dy = Math.round(exactY);
++  if (Math.abs(exactX - dx) > 0.01 || Math.abs(exactY - dy) > 0.01) {
++    return null;
++  }
++
++  const { width, height } = next;
++  const rects: DeviceRect[] = [];
++  const add = (x1: number, y1: number, x2: number, y2: number) => {
++    const rect = [
++      Math.max(0, Math.floor(x1)),
++      Math.max(0, Math.floor(y1)),
++      Math.min(width, Math.ceil(x2)),
++      Math.min(height, Math.ceil(y2)),
++    ] as const;
++    if (
++      rect[0] < rect[2] &&
++      rect[1] < rect[3] &&
++      !rects.some(
++        (other) =>
++          other[0] <= rect[0] &&
++          other[1] <= rect[1] &&
++          other[2] >= rect[2] &&
++          other[3] >= rect[3],
++      )
++    ) {
++      rects.push(rect);
++    }
++  };
++  if (Math.abs(dx) >= width || Math.abs(dy) >= height) {
++    return null;
++  }
++  if (dx) {
++    add(dx > 0 ? 0 : width + dx, 0, dx > 0 ? dx : width, height);
++  }
++  if (dy) {
++    add(0, dy > 0 ? 0 : height + dy, width, dy > 0 ? dy : height);
++  }
++  const toDevice = zoom * scale;
++  for (const [x1, y1, x2, y2] of damaged) {
++    add(
++      (x1 + next.scrollX) * toDevice,
++      (y1 + next.scrollY) * toDevice,
++      (x2 + next.scrollX) * toDevice,
++      (y2 + next.scrollY) * toDevice,
++    );
++    if (rects.length > MAX_RECTS) {
++      const all = rects.splice(0);
++      add(
++        Math.min(...all.map((rect) => rect[0])),
++        Math.min(...all.map((rect) => rect[1])),
++        Math.max(...all.map((rect) => rect[2])),
++        Math.max(...all.map((rect) => rect[3])),
++      );
++    }
++  }
++  const area = rects.reduce(
++    (sum, [x1, y1, x2, y2]) => sum + (x2 - x1) * (y2 - y1),
++    0,
++  );
++  if (area > width * height * MAX_COVERAGE) {
++    return null;
++  }
++
++  const elements = visibleElements.filter((element) => {
++    const [x1, y1, x2, y2] = next.entries.get(element.id)!.bounds;
++    const left = (x1 + next.scrollX) * toDevice;
++    const top = (y1 + next.scrollY) * toDevice;
++    const right = (x2 + next.scrollX) * toDevice;
++    const bottom = (y2 + next.scrollY) * toDevice;
++    return rects.some(
++      (rect) =>
++        left < rect[2] && right > rect[0] && top < rect[3] && bottom > rect[1],
++    );
++  });
++  return { dx, dy, rects, elements, scrolled: !edited && !repainted };
++};
++
++/** Moves the finished pixels, then limits drawing to the region. */
++export const beginStaticSceneRegion = (
++  canvas: HTMLCanvasElement,
++  { dx, dy, rects, zoomed }: StaticSceneRegion,
++) => {
++  const context = canvas.getContext("2d")!;
++  context.save();
++  context.setTransform(1, 0, 0, 1, 0, 0);
++  if (zoomed) {
++    const { source, x, y, ratio } = zoomed;
++    context.globalCompositeOperation = "copy";
++    context.imageSmoothingEnabled = true;
++    context.drawImage(source, x, y, source.width * ratio, source.height * ratio);
++    context.globalCompositeOperation = "source-over";
++  } else if (dx || dy) {
++    // "copy" replaces instead of blending, for transparent backgrounds
++    context.globalCompositeOperation = "copy";
++    context.drawImage(canvas, dx, dy);
++    context.globalCompositeOperation = "source-over";
++  }
++  context.beginPath();
++  for (const [x1, y1, x2, y2] of rects) {
++    context.rect(x1, y1, x2 - x1, y2 - y1);
++  }
++  context.clip();
++};
+diff --git a/packages/excalidraw/scene/types.ts b/packages/excalidraw/scene/types.ts
+index b78648d..ab7b8fc 100644
+--- a/packages/excalidraw/scene/types.ts
++++ b/packages/excalidraw/scene/types.ts
+@@ -99,6 +99,8 @@ export type StaticSceneRenderConfig = {
+   scale: number;
+   appState: StaticCanvasAppState;
+   renderConfig: StaticCanvasRenderConfig;
++  /** zsviczian -- changes with every scene update; allows partial redraws */
++  canvasNonce?: string;
+ };
+ 
+ export type InteractiveSceneRenderAnimationState = {
+diff --git a/packages/excalidraw/tests/canvasClears.test.ts b/packages/excalidraw/tests/canvasClears.test.ts
+new file mode 100644
+index 0000000..43662b2
+--- /dev/null
++++ b/packages/excalidraw/tests/canvasClears.test.ts
+@@ -0,0 +1,27 @@
++import { describe, expect, it, vi } from "vitest";
++
++import { skipRedundantClears } from "../renderer/canvasClears";
++
++describe("skipRedundantClears", () => {
++  it("clears once, then only after something was drawn", () => {
++    const canvas = document.createElement("canvas");
++    canvas.width = 200;
++    canvas.height = 100;
++    const context = canvas.getContext("2d")!;
++    const clear = vi.fn();
++    context.clearRect = clear;
++    skipRedundantClears(canvas);
++    skipRedundantClears(canvas); // idempotent
++    context.scale(2, 2);
++
++    context.clearRect(0, 0, 100, 50);
++    context.clearRect(0, 0, 100, 50);
++    expect(clear).toHaveBeenCalledTimes(1);
++
++    context.fillRect(1, 1, 5, 5);
++    context.clearRect(0, 0, 50, 50); // leaves half of it
++    context.clearRect(0, 0, 100, 50);
++    context.clearRect(0, 0, 100, 50);
++    expect(clear).toHaveBeenCalledTimes(3);
++  });
++});
+diff --git a/packages/excalidraw/tests/pixelSnap.test.tsx b/packages/excalidraw/tests/pixelSnap.test.tsx
+index cd5c36c..5e46031 100644
+--- a/packages/excalidraw/tests/pixelSnap.test.tsx
++++ b/packages/excalidraw/tests/pixelSnap.test.tsx
+@@ -2,6 +2,7 @@ import React from "react";
+ 
+ import { Excalidraw } from "../index";
+ import { snapScrollToDevicePixels } from "../renderer/helpers";
++import { invalidateStaticScene } from "../renderer/staticSceneRegions";
+ 
+ import { API } from "./helpers/api";
+ import { act, GlobalTestState, render, waitFor } from "./test-utils";
+@@ -28,9 +29,15 @@ const getBlits = () => {
+     }));
+ };
+ 
++/** forgets earlier blits; the next render may not reuse finished pixels */
++const startFullRedraw = () => {
++  (GlobalTestState.canvas.getContext("2d") as any).__clearEvents();
++  invalidateStaticScene(GlobalTestState.canvas);
++};
++
+ /** re-renders at the given viewport and returns that render's blits */
+ const renderAt = async (zoom: number, scrollX: number, scrollY: number) => {
+-  (GlobalTestState.canvas.getContext("2d") as any).__clearEvents();
++  startFullRedraw();
+   API.setAppState({
+     zoom: { value: zoom as NormalizedZoomValue },
+     scrollX,
+@@ -103,7 +110,7 @@ describe("element pixel snap", () => {
+     // the bitmaps are resampled during the gesture; rounding would only
+     // make elements twitch
+     await renderAt(1, 0, 0);
+-    (GlobalTestState.canvas.getContext("2d") as any).__clearEvents();
++    startFullRedraw();
+     API.setAppState({
+       shouldCacheIgnoreZoom: true,
+       zoom: { value: 1.5 as NormalizedZoomValue },
+@@ -175,7 +182,7 @@ describe("element pixel snap", () => {
+         angle: 0.4 as any,
+       }),
+     ]);
+-    (GlobalTestState.canvas.getContext("2d") as any).__clearEvents();
++    startFullRedraw();
+     API.setAppState({
+       zoom: { value: 1.5 as NormalizedZoomValue },
+       scrollX: 3.3,
+@@ -217,7 +224,7 @@ describe("element pixel snap", () => {
+             const element = API.createElement(props);
+             API.setElements([element]);
+             await renderAt(zoom, 3.3, -7.77);
+-            (GlobalTestState.canvas.getContext("2d") as any).__clearEvents();
++            startFullRedraw();
+             act(() =>
+               window.h.app.api.setElementRenderOverrides(
+                 new Map([[element.id, { offset: { x: 13.37, y: -7.61 } }]]),
+@@ -278,7 +285,7 @@ describe("element pixel snap", () => {
+     await renderAt(1.5, 3.3, -7.77);
+     const offsets = new Set<string>();
+     for (const translation of [0, 0.3, 0.4, 0.7, 1.4]) {
+-      (GlobalTestState.canvas.getContext("2d") as any).__clearEvents();
++      startFullRedraw();
+       act(() =>
+         window.h.app.api.setElementRenderOverrides(
+           new Map([[box.id, { offset: { x: translation, y: translation } }]]),
+@@ -355,7 +362,7 @@ describe("grid pixel snap", () => {
+     // zooms at which a grid line is at least a device pixel wide — 1.9
+     // included, where `(1 / zoom) × zoom` evaluates just under 1
+     for (const zoom of [1, 1.5, 1.9, 2.2]) {
+-      (GlobalTestState.canvas.getContext("2d") as any).__clearEvents();
++      startFullRedraw();
+       API.setAppState({
+         zoom: { value: zoom as NormalizedZoomValue },
+         scrollX: 3.3,
+diff --git a/packages/excalidraw/tests/staticSceneRegions.test.ts b/packages/excalidraw/tests/staticSceneRegions.test.ts
+new file mode 100644
+index 0000000..5091786
+--- /dev/null
++++ b/packages/excalidraw/tests/staticSceneRegions.test.ts
+@@ -0,0 +1,207 @@
++import { describe, expect, it } from "vitest";
++
++import { newElement, newEmbeddableElement } from "@excalidraw/element";
++
++import {
++  invalidateAllStaticScenes,
++  invalidateStaticScene,
++  updateStaticSceneRegion,
++} from "../renderer/staticSceneRegions";
++
++import type { StaticSceneRenderConfig } from "../scene/types";
++
++const box = (x: number, y: number) =>
++  newElement({ type: "rectangle", x, y, width: 50, height: 50 });
++
++const scene = (elements: any[], canvas = document.createElement("canvas")) => {
++  canvas.width = 1000;
++  canvas.height = 1000;
++  const validation = new Map<string, boolean>();
++  const render = (
++    state: Record<string, unknown> = {},
++    { nonce = "1", visible = elements, config = {} } = {} as any,
++  ) =>
++    updateStaticSceneRegion({
++      canvas,
++      scale: 1,
++      visibleElements: visible,
++      elementsMap: new Map(elements.map((el) => [el.id, el])),
++      canvasNonce: nonce,
++      appState: {
++        zoom: { value: 1 },
++        scrollX: 0,
++        scrollY: 0,
++        selectedElementIds: {},
++        croppingElementId: null,
++        theme: "light",
++        viewBackgroundColor: "#fff",
++        ...state,
++      },
++      renderConfig: {
++        isExporting: false,
++        renderGrid: false,
++        elementsPendingErasure: new Set(),
++        pendingFlowchartNodes: null,
++        elementRenderOverrides: new Map(),
++        imageCache,
++        embedsValidationStatus: validation,
++        ...config,
++      },
++    } as unknown as StaticSceneRenderConfig);
++  return { render, canvas, validation };
++};
++const imageCache = new Map();
++const edit = (el: any, changes: object) =>
++  Object.assign(el, changes, { version: el.version + 1 });
++
++describe("partial static scene redraws", () => {
++  it("draws only the exposed strips when panning", () => {
++    const near = box(10, 500);
++    const middle = box(500, 500);
++    const { render } = scene([near, middle]);
++    expect(render()).toBeNull(); // nothing to reuse yet
++    expect(render({ scrollX: 30, scrollY: -20 })).toEqual({
++      dx: 30,
++      dy: -20,
++      rects: [
++        [0, 0, 30, 1000],
++        [0, 980, 1000, 1000],
++      ],
++      elements: [near],
++      scrolled: true,
++    });
++    expect(render({ scrollX: 30, scrollY: -20 })).toMatchObject({
++      rects: [],
++      elements: [],
++    });
++  });
++
++  it("tells scrolling apart from changed pixels", () => {
++    const element = box(500, 500);
++    const { render, canvas } = scene([element]);
++    render();
++    expect(render({ scrollX: 10 })!.scrolled).toBe(true);
++    edit(element, { x: 510 });
++    expect(render({ scrollX: 20 }, { nonce: "2" })!.scrolled).toBe(false);
++    invalidateStaticScene(canvas);
++    expect(render({ scrollX: 30 }, { nonce: "2" })).toBeNull();
++  });
++
++  it("redraws where an edited element was and is, with its neighbours", () => {
++    const moving = box(300, 300);
++    const under = box(320, 320);
++    const far = box(900, 900);
++    const { render } = scene([under, moving, far]);
++    render();
++    edit(moving, { x: 330 });
++    const region = render({}, { nonce: "2" })!;
++    expect(region.elements).toEqual([under, moving]);
++    expect(Math.min(...region.rects.map((r) => r[0]))).toBeLessThan(300);
++    expect(Math.max(...region.rects.map((r) => r[2]))).toBeGreaterThan(380);
++  });
++
++  it("covers pixels that change without an element version", () => {
++    const embed = newEmbeddableElement({
++      type: "embeddable",
++      x: 400,
++      y: 400,
++      width: 100,
++      height: 100,
++      link: "https://example.com",
++    });
++    const { render, validation } = scene([embed]);
++    render();
++    const selected = { selectedElementIds: { [embed.id]: true } };
++    expect(render(selected)!.elements).toEqual([embed]); // link icon hides
++    validation.set(embed.id, true);
++    expect(render(selected)!.elements).toEqual([embed]); // placeholder goes
++    expect(render(selected)!.rects).toEqual([]);
++  });
++
++  it.each([
++    ["zoom", { zoom: { value: 2 } }, {}],
++    ["theme", { theme: "dark" }, {}],
++    ["fractional shift", { scrollX: 0.5 }, {}],
++    ["unexplained scene update", {}, { nonce: "2" }],
++    ["grid toggle", {}, { config: { renderGrid: true } }],
++    ["erasing", {}, { config: { elementsPendingErasure: new Set(["a"]) } }],
++    [
++      "overrides",
++      {},
++      { config: { elementRenderOverrides: new Map([["a", {}]]) } },
++    ],
++    ["large jump", { scrollX: 900 }, {}],
++  ])("falls back to a full redraw for %s", (_, state, options) => {
++    const { render } = scene([box(400, 400)]);
++    render();
++    expect(render()).not.toBeNull();
++    expect(render(state, options)).toBeNull();
++  });
++
++  it("falls back when z-order changes or the canvas was invalidated", () => {
++    const elements = [box(100, 100), box(120, 120)];
++    const { render, canvas } = scene(elements);
++    render();
++    expect(render({}, { visible: [...elements].reverse() })).toBeNull();
++    expect(render({}, { visible: [...elements].reverse() })).not.toBeNull();
++    invalidateStaticScene(canvas);
++    expect(render()).toBeNull();
++    render();
++    invalidateAllStaticScenes();
++    expect(render()).toBeNull();
++  });
++
++  describe("zoom gestures", () => {
++    const at = (value: number, more = {}) => ({
++      zoom: { value },
++      shouldCacheIgnoreZoom: true,
++      ...more,
++    });
++
++    it("stretches finished pixels when zooming in and draws nothing else", () => {
++      const { render } = scene([box(400, 400)]);
++      render();
++      const region = render(at(1.5, { scrollX: -100, scrollY: -100 }))!;
++      expect(region).toMatchObject({ rects: [], elements: [] });
++      expect(region.zoomed).toMatchObject({ x: -150, y: -150, ratio: 1.5 });
++    });
++
++    it("draws only the exposed edges when zooming out", () => {
++      const middle = box(500, 500);
++      const outside = box(-100, 500);
++      const { render } = scene([middle, outside]);
++      render({}, { visible: [middle] });
++      const region = render(at(0.8, { scrollX: 125, scrollY: 125 }))!;
++      expect(region.elements).toEqual([outside]);
++      expect(region.rects).toEqual([
++        [0, 0, 1000, 101],
++        [0, 899, 1000, 1000],
++        [0, 101, 101, 899],
++        [899, 101, 1000, 899],
++      ]);
++    });
++
++    it("draws everything sharply when the gesture ends", () => {
++      const { render } = scene([box(400, 400)]);
++      render();
++      expect(render(at(1.2))).not.toBeNull();
++      expect(render(at(1.2, { shouldCacheIgnoreZoom: false }))).toBeNull();
++      // and normal partial redraws resume from there
++      expect(
++        render(at(1.2, { shouldCacheIgnoreZoom: false }))!.zoomed,
++      ).toBeUndefined();
++    });
++
++    it.each([
++      ["stretching too far", at(3), {}],
++      ["a scene change", at(1.3), { nonce: "2" }],
++      ["a theme change", at(1.3, { theme: "dark" }), {}],
++      ["cropping", at(1.3, { croppingElementId: "a" }), {}],
++    ])("draws everything for %s", (_, state, options) => {
++      const { render } = scene([box(400, 400)]);
++      render();
++      expect(render(at(1.2))).not.toBeNull();
++      expect(render(state, options)).toBeNull();
++    });
++  });
++});
+diff --git a/packages/excalidraw/types.ts b/packages/excalidraw/types.ts
+index d775a06..f7bb132 100644
+--- a/packages/excalidraw/types.ts
++++ b/packages/excalidraw/types.ts
+@@ -128,6 +128,16 @@ export type BinaryFileData = {
+     | typeof MIME_TYPES.binary;
+   id: FileId;
+   dataURL: DataURL;
++  /**
++   * The same image as a URL the browser loads by itself. Hosts that have one may
++   * encode `dataURL` on demand, so display code should not read that first.
++   */
++  readonly content?: {
++    readonly url: string;
++    /** Set when loading may wait until something needs the full image. */
++    readonly width?: number;
++    readonly height?: number;
++  }; // zsviczian
+   /**
+    * Epoch timestamp in milliseconds
+    */
+@@ -1274,6 +1284,8 @@ export type AppClassProperties = {
+     {
+       image: HTMLImageElement | Promise<HTMLImageElement>;
+       mimeType: ValueOf<typeof IMAGE_MIME_TYPES>;
++      /** Set while `image` waits for something to need it. */
++      deferred?: import("@excalidraw/element/image").DeferredImage; // zsviczian
+     }
+   >;
+   files: BinaryFiles;

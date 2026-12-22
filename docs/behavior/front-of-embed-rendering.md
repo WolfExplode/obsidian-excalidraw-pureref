@@ -49,8 +49,8 @@ directly rather than left as a pure upstream limitation.
   hand-drawn stroke, crisp at any zoom. Images are the exception and are copied
   from Excalidraw's canvas instead; see "How candidates are painted".
 - **Drawing, dragging, resizing, and rotating are live.** There is no snapshot
-  and no gesture mode: the overlay recomposites every frame from the current
-  canvas, so an element being dragged across an embeddable moves over it in real
+  and no gesture mode: the overlay recomposites from the current canvas whenever
+  that canvas changed, so an element being dragged across an embeddable moves over it in real
   time, and a freedraw stroke appears over it as it is drawn.
 - **Grouped elements render in front like any other.** Grouping changes nothing
   about how or where Excalidraw draws a member, and Excalidraw both renders in
@@ -107,6 +107,12 @@ directly rather than left as a pure upstream limitation.
   Excalidraw or another tool looks and behaves the same as before.
 - **Costs nothing when unused.** The compositing loop runs only while at least
   one element actually qualifies, and stops itself again when none do.
+- **Repaints only when needed, with the compatible renderer.** That build counts
+  its redraws on the static canvas (`sceneRenderCount`, `sceneContentCount`,
+  `sceneDamage`, `sceneCamera`). An unchanged frame paints nothing. If every
+  candidate is an upright image, panning slides the finished overlay by whole
+  device pixels, and an edit elsewhere on the Board leaves it alone. The public
+  Excalidraw release has no such counts, so there every frame is painted.
 
 ## Deliberate scope cuts
 

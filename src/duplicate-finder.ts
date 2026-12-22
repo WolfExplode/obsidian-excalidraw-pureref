@@ -5,7 +5,8 @@ import { isEditableTarget } from "./editable-target";
 import { findExcalidrawLeafForNode, getExcalidrawApi, getExcalidrawView, type SceneElement } from "./excalidraw-view";
 import { eventMatchesAnyBinding } from "./hotkey-match";
 import type { HotkeyStore } from "./hotkey-store";
-import { imageDuplicateSignature, selectedImagesWithDuplicates, selectedDuplicateImageIdsToDelete } from "./duplicate-images";
+import { imageDuplicateSignature, selectedMediaWithDuplicates, selectedDuplicateMediaIdsToDelete } from "./duplicate-images";
+import { embeddedMediaKeys } from "./media-identity";
 
 /** The scene-element fields any type's duplicate signature might read. */
 interface DuplicateCandidateElement extends SceneElement {
@@ -29,23 +30,6 @@ interface DuplicateCandidateElement extends SceneElement {
 /** Rounds away float noise (subpixel drift from resize/rotate) before it enters a signature string. */
 function round(value: number | undefined): string {
 	return value === undefined ? "" : (Math.round(value * 100) / 100).toString();
-}
-
-/**
- * An embeddable's `link`, normalized so the same target compares equal
- * regardless of how it's written: `[[note.mp4]]` and `note.mp4` are the same
- * vault file, and a `|alias` suffix doesn't change what's embedded. Unlike
- * board-render.ts's `localLinkpath`, this deliberately does NOT null out
- * `http(s)://` links -- two embeds of the same web video/URL are duplicates
- * too, and identity here only needs string equality, not vault resolution.
- */
-function normalizedLink(link: string | null | undefined): string | null {
-	if (!link) return null;
-	let s = link.trim();
-	const wiki = s.match(/^\[\[([^\]]+)\]\]$/);
-	if (wiki) s = wiki[1];
-	s = s.split("|")[0].trim();
-	return s || null;
 }
 
 /**
@@ -79,8 +63,8 @@ const TREAT_CROPS_AS_DUPLICATES = true;
  * separate from the source and from each other.
  *
  * Embeddables (video, PDF, web embeds, …) carry no `fileId` -- that field is
- * image-only -- so they key on their normalized `link` instead: what vault
- * file or URL they point at. Without this, every embeddable of the same
+ * image-only -- so they key on `mediaKeys` (embeddedMediaKeys) instead: the
+ * vault file's contents, or the URL they point at. Without this, every embeddable of the same
  * on-canvas size and style falls through to the generic signature below and
  * reads as a duplicate of every other one, which is the bug this fixes (all
  * .mp4s / all PDFs / etc. looked identical regardless of which file they embed).
@@ -89,11 +73,11 @@ const TREAT_CROPS_AS_DUPLICATES = true;
  * same search works for shapes, text, and freedraw strokes without any
  * per-type wiring at the call site.
  */
-function elementSignature(el: DuplicateCandidateElement): string | null {
+function elementSignature(el: DuplicateCandidateElement, mediaKeys: ReadonlyMap<string, string>): string | null {
 	if (el.type === "image") return imageDuplicateSignature(el, VIEWPORT_CROP_KEY, TREAT_CROPS_AS_DUPLICATES);
 	if (el.type === "embeddable") {
-		const link = normalizedLink(el.link);
-		return link ? `embeddable:${link}` : null;
+		const key = mediaKeys.get(el.id);
+		return key ? `embeddable:${key}` : null;
 	}
 	if (el.type === "text") {
 		if (!el.text) return null;
@@ -130,7 +114,7 @@ function hasSingleElementSelected(leaf: WorkspaceLeaf | null): boolean {
 	}
 }
 
-export interface DuplicateSearchResult {
+interface DuplicateSearchResult {
 	sourceId: string;
 	sourceType: string;
 	matchIds: string[];
@@ -141,7 +125,7 @@ export interface DuplicateSearchResult {
  * the single currently-selected element. Returns null when the leaf/API is
  * unavailable or the selection isn't exactly one element.
  */
-export function findDuplicatesOfSelection(leaf: WorkspaceLeaf | null): DuplicateSearchResult | null {
+function findDuplicatesOfSelection(leaf: WorkspaceLeaf, mediaKeys: ReadonlyMap<string, string>): DuplicateSearchResult | null {
 	const api = getExcalidrawApi(leaf);
 	if (!api?.getSceneElements) return null;
 	let live: readonly DuplicateCandidateElement[];
@@ -155,9 +139,9 @@ export function findDuplicatesOfSelection(leaf: WorkspaceLeaf | null): Duplicate
 	const selected = live.filter((el) => selectedIds[el.id]);
 	if (selected.length !== 1) return null;
 	const [source] = selected;
-	const signature = elementSignature(source);
+	const signature = elementSignature(source, mediaKeys);
 	if (!signature) return { sourceId: source.id, sourceType: source.type, matchIds: [] };
-	const matchIds = live.filter((el) => el.id !== source.id && elementSignature(el) === signature).map((el) => el.id);
+	const matchIds = live.filter((el) => el.id !== source.id && elementSignature(el, mediaKeys) === signature).map((el) => el.id);
 	return { sourceId: source.id, sourceType: source.type, matchIds };
 }
 
@@ -176,54 +160,95 @@ function selectSceneElementIds(leaf: WorkspaceLeaf | null, ids: readonly string[
 	}
 }
 
+const mediaName = (type: string) => type === "embeddable" ? "embed" : type;
+
+/** What the embeds among `elements` show, resolved against this leaf's Board. */
+function boardMediaKeys(app: App, leaf: WorkspaceLeaf, elements: readonly SceneElement[]): Promise<Map<string, string>> {
+	return embeddedMediaKeys(app, getExcalidrawView(leaf)?.file?.path ?? "", elements.filter(el => !el.isDeleted));
+}
+
+/**
+ * Captures the Board and selection an action started from. Comparing file
+ * contents takes time, and its result must not be applied to anything else.
+ */
+function selectionGuard(leaf: WorkspaceLeaf): { ids: Record<string, boolean>; sameBoard: () => boolean; unchanged: () => boolean } {
+	const view = leaf.view;
+	const file = getExcalidrawView(leaf)?.file;
+	const read = () => {
+		const ids = getExcalidrawApi(leaf)?.getAppState().selectedElementIds ?? {};
+		return Object.fromEntries(Object.keys(ids).filter(id => ids[id]).map(id => [id, true]));
+	};
+	const ids = read();
+	const sameBoard = () => leaf.view === view && getExcalidrawView(leaf)?.file === file && view.containerEl.isConnected;
+	return { ids, sameBoard, unchanged: () => {
+		if (!sameBoard()) return false;
+		const now = read();
+		return Object.keys(now).length === Object.keys(ids).length && Object.keys(ids).every(id => now[id]);
+	} };
+}
+
 /**
  * Runs the duplicate search for the current selection and surfaces the result:
  * selects the source plus every match (so they're all highlighted together on
  * canvas -- press Shift+1 to zoom-to-fit if any sit off-screen) and shows a
  * Notice with the count.
  */
-function runDuplicateSearch(leaf: WorkspaceLeaf | null): void {
-	const result = findDuplicatesOfSelection(leaf);
+async function runDuplicateSearch(app: App, leaf: WorkspaceLeaf): Promise<void> {
+	const guard = selectionGuard(leaf);
+	const elements = getExcalidrawApi(leaf)?.getSceneElements?.() ?? [];
+	const comparesMedia = elements.some(el => guard.ids[el.id] && el.type === "embeddable");
+	const mediaKeys = comparesMedia
+		? await withBoardActivity(leaf, "Comparing media…", () => boardMediaKeys(app, leaf, elements))
+		: new Map<string, string>();
+	if (!mediaKeys || !guard.unchanged()) return;
+	const result = findDuplicatesOfSelection(leaf, mediaKeys);
 	if (!result) return;
+	const name = mediaName(result.sourceType);
 	if (result.matchIds.length === 0) {
-		new Notice(`No duplicates of this ${result.sourceType} found on this board.`);
+		new Notice(`No duplicates of this ${name} found on this board.`);
 		return;
 	}
 	selectSceneElementIds(leaf, [result.sourceId, ...result.matchIds]);
 	const count = result.matchIds.length;
-	new Notice(`Found ${count} duplicate${count === 1 ? "" : "s"} of this ${result.sourceType}. Selected on canvas.`);
+	new Notice(`Found ${count} duplicate${count === 1 ? "" : "s"} of this ${name}. Selected on canvas.`);
 }
 
-function hasMultipleImagesSelected(leaf: WorkspaceLeaf): boolean {
+/** Images, and embeds of any kind: GIF, video, audio, PDF, note or web page. */
+const isMedia = (element: SceneElement) => !element.isDeleted && (element.type === "image" || element.type === "embeddable");
+
+function hasMultipleMediaSelected(leaf: WorkspaceLeaf): boolean {
 	const api = getExcalidrawApi(leaf);
 	if (!api?.getSceneElements) return false;
 	const ids = api.getAppState().selectedElementIds ?? {};
-	return api.getSceneElements().filter(element => !element.isDeleted && element.type === "image" && ids[element.id]).length >= 2;
+	return api.getSceneElements().filter(element => isMedia(element) && ids[element.id]).length >= 2;
 }
 
-function selectImagesWithDuplicates(leaf: WorkspaceLeaf): void {
-	const api = getExcalidrawApi(leaf);
-	if (!api?.getSceneElements) return;
-	const ids = selectedImagesWithDuplicates(
-		api.getSceneElements(), api.getAppState().selectedElementIds ?? {}, VIEWPORT_CROP_KEY, TREAT_CROPS_AS_DUPLICATES,
-	);
-	if (selectSceneElementIds(leaf, ids) && !ids.length) new Notice("No duplicate images in the selection. Selection cleared.");
+async function selectMediaWithDuplicates(app: App, leaf: WorkspaceLeaf): Promise<void> {
+	await withBoardActivity(leaf, "Comparing media…", async () => {
+		const api = getExcalidrawApi(leaf);
+		if (!api?.getSceneElements) return;
+		const guard = selectionGuard(leaf);
+		const mediaKeys = await boardMediaKeys(app, leaf, api.getSceneElements().filter(el => guard.ids[el.id]));
+		if (!guard.unchanged()) return;
+		const ids = selectedMediaWithDuplicates(api.getSceneElements(), guard.ids, VIEWPORT_CROP_KEY, TREAT_CROPS_AS_DUPLICATES, mediaKeys);
+		if (selectSceneElementIds(leaf, ids) && !ids.length) new Notice("No duplicate media in the selection. Selection cleared.");
+	});
 }
 
 /** Route deletion through the target Board's native menu action, preserving bindings and undo. */
-async function deleteDuplicateImages(leaf: WorkspaceLeaf, nativeDelete: HTMLElement): Promise<void> {
-	await withBoardActivity(leaf, "Removing duplicate images…", async () => {
+async function deleteDuplicateMedia(app: App, leaf: WorkspaceLeaf, nativeDelete: HTMLElement): Promise<void> {
+	await withBoardActivity(leaf, "Removing duplicate media…", async () => {
 		const api = getExcalidrawApi(leaf);
 		if (!api?.getSceneElements || !nativeDelete.isConnected) return;
-		const view = leaf.view;
-		const file = getExcalidrawView(leaf)?.file;
-		const selected = { ...api.getAppState().selectedElementIds };
-		const ids = selectedDuplicateImageIdsToDelete(api.getSceneElements(), selected, VIEWPORT_CROP_KEY, TREAT_CROPS_AS_DUPLICATES);
-		if (!ids.length) { new Notice("No duplicate images in the selection."); return; }
+		const guard = selectionGuard(leaf);
+		const { ids: selected, sameBoard } = guard;
+		const mediaKeys = await boardMediaKeys(app, leaf, api.getSceneElements().filter(el => selected[el.id]));
+		if (!guard.unchanged()) return;
+		const ids = selectedDuplicateMediaIdsToDelete(api.getSceneElements(), selected, VIEWPORT_CROP_KEY, TREAT_CROPS_AS_DUPLICATES, mediaKeys);
+		if (!ids.length) { new Notice("No duplicate media in the selection."); return; }
 		if (!selectSceneElementIds(leaf, ids)) return;
 		// ExcalidrawView.updateScene flushes app-state writes synchronously.
 		// Verify the exact selection before invoking the still-mounted native menu.
-		const sameBoard = () => leaf.view === view && getExcalidrawView(leaf)?.file === file && view.containerEl.isConnected;
 		const selection = () => {
 			const current = api.getAppState().selectedElementIds ?? {};
 			return Object.keys(current).filter(id => current[id]);
@@ -248,15 +273,15 @@ async function deleteDuplicateImages(leaf: WorkspaceLeaf, nativeDelete: HTMLElem
 			selectSceneElementIds(leaf, Object.keys(selected).filter(id => selected[id] && live.has(id)));
 		}
 		new Notice(deleted === ids.length
-			? `Removed ${deleted} duplicate image${deleted === 1 ? "" : "s"}. Kept one image per source in the selection.`
+			? `Removed ${deleted} duplicate${deleted === 1 ? "" : "s"}. Kept one of each in the selection.`
 			: "Duplicate removal did not complete. Check the selection and try again.");
 	});
 }
 
 /**
  * Adds duplicate actions to Excalidraw's native canvas context menu:
- * "Select images with duplicates" filters a multi-image selection;
- * "Delete duplicate images" keeps one selected image per source;
+ * "Select media with duplicates" filters a selection of images and embeds;
+ * "Delete duplicate media" keeps one selected element per source;
  * "Find Duplicates" searches the Board from one selected element,
  * shown only when exactly one element is selected, and rebinds Ctrl/Cmd+F to
  * the same search while a single element is selected. Mirrors
@@ -269,6 +294,11 @@ async function deleteDuplicateImages(leaf: WorkspaceLeaf, nativeDelete: HTMLElem
  * so Excalidraw's native "Find text on canvas" still opens as usual.
  */
 export function attachDuplicateFinder(win: Window, app: App, hotkeys: HotkeyStore): () => void {
+	const failed = (error: unknown) => {
+		console.error("[Excalidraw PureRef] duplicate search failed", error);
+		new Notice("Could not compare media for duplicates.");
+	};
+	const search = (leaf: WorkspaceLeaf) => { void runDuplicateSearch(app, leaf).catch(failed); };
 	const onKeyDown = (event: KeyboardEvent) => {
 		if (event.repeat || !eventMatchesAnyBinding(event, hotkeys.get("duplicate-finder"))) return;
 		if (isEditableTarget(event.target)) return;
@@ -276,7 +306,7 @@ export function attachDuplicateFinder(win: Window, app: App, hotkeys: HotkeyStor
 		if (!leaf || !hasSingleElementSelected(leaf)) return;
 		event.preventDefault();
 		event.stopImmediatePropagation();
-		runDuplicateSearch(leaf);
+		search(leaf);
 	};
 	let pending: { leaf: WorkspaceLeaf; previousMenu: Element | null } | null = null;
 	const inject = () => {
@@ -287,30 +317,30 @@ export function attachDuplicateFinder(win: Window, app: App, hotkeys: HotkeyStor
 		pending = null;
 		observer.disconnect();
 		if (menu.querySelector(".epr-find-duplicates-menu")) return;
-		const multipleImages = hasMultipleImagesSelected(leaf);
-		if (!multipleImages && !hasSingleElementSelected(leaf)) return;
+		const multipleMedia = hasMultipleMediaSelected(leaf);
+		if (!multipleMedia && !hasSingleElementSelected(leaf)) return;
 		const item = menu.createEl("li", { cls: "epr-find-duplicates-menu" });
 		const button = item.createEl("button", { cls: "context-menu-item", attr: { type: "button" } });
-		button.createDiv({ cls: "context-menu-item__label", text: multipleImages ? "Select images with duplicates" : "Find Duplicates" });
+		button.createDiv({ cls: "context-menu-item__label", text: multipleMedia ? "Select media with duplicates" : "Find Duplicates" });
 		button.addEventListener("click", (click) => {
 			click.stopPropagation();
 			// Hide the React-owned popover before selection changes trigger a render.
 			menu.parentElement?.setCssStyles({ display: "none" });
-			if (multipleImages) selectImagesWithDuplicates(leaf);
-			else runDuplicateSearch(leaf);
+			if (multipleMedia) void selectMediaWithDuplicates(app, leaf).catch(failed);
+			else search(leaf);
 		});
 		const nativeDelete = menu.querySelector<HTMLElement>('[data-testid="deleteSelectedElements"]');
-		if (multipleImages && nativeDelete) {
+		if (multipleMedia && nativeDelete) {
 			const deleteItem = menu.createEl("li", { cls: "epr-find-duplicates-menu" });
 			const deleteButton = deleteItem.createEl("button", { cls: "context-menu-item dangerous", attr: { type: "button" } });
-			deleteButton.createDiv({ cls: "context-menu-item__label", text: "Delete duplicate images" });
-			deleteButton.title = "Keep the first selected image of each source; remove its other selected copies";
+			deleteButton.createDiv({ cls: "context-menu-item__label", text: "Delete duplicate media" });
+			deleteButton.title = "Keep the first selected copy of each file; remove the others from the Board";
 			deleteButton.addEventListener("click", click => {
 				click.stopPropagation();
 				menu.parentElement?.setCssStyles({ display: "none" });
-				void deleteDuplicateImages(leaf, nativeDelete).catch(error => {
+				void deleteDuplicateMedia(app, leaf, nativeDelete).catch(error => {
 					console.error("[Excalidraw PureRef] duplicate removal failed", error);
-					new Notice("Could not remove duplicate images. Check the Board selection.");
+					new Notice("Could not remove duplicate media. Check the Board selection.");
 				});
 			});
 		}

@@ -2,6 +2,7 @@ import type { App, WorkspaceLeaf } from "obsidian";
 import { withBoardActivity } from "./board-activity";
 import { applySelectionTransform, findExcalidrawLeafForNode, type TransformElement } from "./excalidraw-view";
 import { captureElementRevisions } from "./excalidraw-element-mutation";
+import { measuredSize, type ImageContent } from "./image-lod-policy";
 import { chordMatches, describeBinding } from "./hotkey-match";
 import type { HotkeyStore } from "./hotkey-store";
 
@@ -25,7 +26,7 @@ interface ImageElement {
 interface ImageApi {
 	getAppState(): { selectedElementIds?: Record<string, boolean> };
 	getSceneElements(): readonly ImageElement[];
-	getFiles(): Record<string, { dataURL?: string } | undefined>;
+	getFiles(): Record<string, { dataURL?: string; content?: ImageContent } | undefined>;
 }
 
 interface ImageView {
@@ -94,12 +95,15 @@ async function calculateNormalizedImages(leaf: WorkspaceLeaf, mode: ImageNormali
 		const targetArea = average(images.map((image) => image.width * image.height));
 		factors = images.map((image) => Math.sqrt(targetArea / (image.width * image.height)));
 	} else {
-		let files: Record<string, { dataURL?: string } | undefined>;
+		let files: Record<string, { dataURL?: string; content?: ImageContent } | undefined>;
 		try { files = api.getFiles(); } catch { return false; }
 		const win = view.containerEl?.ownerDocument?.defaultView ?? window;
 		const naturalSizes = await Promise.all(images.map(async (image) => {
 			if (image.crop) return { width: image.crop.width, height: image.crop.height };
-			const dataURL = image.fileId ? files[image.fileId]?.dataURL : undefined;
+			const file = image.fileId ? files[image.fileId] : undefined;
+			const measured = measuredSize(file);
+			if (measured) return measured;
+			const dataURL = file?.dataURL;
 			if (!dataURL) return null;
 			return new Promise<{ width: number; height: number } | null>((resolve) => {
 				const decoded = win.createEl("img");

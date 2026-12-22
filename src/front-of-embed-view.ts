@@ -4,6 +4,9 @@ import {
 	elementPlacement,
 	isFrontOfEmbedEmbeddable,
 	paintPlanFor,
+	overlappingParts,
+	sameRects,
+	showsOnlyPainted,
 	planFrontOfEmbedCandidates,
 	type AbsoluteBounds,
 	type ElementPlacement,
@@ -19,6 +22,7 @@ import {
 } from "./emitted-geometry";
 import { elementAABB, type Rect } from "./pack-elements";
 import { getExcalidrawApi, readSceneElements } from "./excalidraw-view";
+import { SceneRevision, type RevisionedElement } from "./scene-revision";
 import { attachPerLeafScanner, leafDocument, type LeafScannerApi, type LeafScannerHandle } from "./leaf-scanner";
 
 /**
@@ -106,13 +110,22 @@ interface FrontOfEmbedState {
 	 * unclipped overlay is wrong, not just untidy.
 	 */
 	clip: readonly Rect[];
+	/** The visible pieces of every unrotated image candidate, already cut to `clip`. */
+	pieces: readonly Rect[];
 	/** Emitted geometry per element id, filled in asynchronously; empty until it resolves. */
 	emitted: Map<string, EmittedEntry>;
 	/** Signatures already being fetched, so a drag doesn't queue the same export repeatedly. */
 	inFlight: Set<string>;
 	/** Whether the overlay currently has anything painted, so idle frames can skip the clear. */
 	painted: boolean;
+	/** What the overlay was last painted from, so an unchanged frame costs nothing. */
+	paintedFrom: readonly unknown[] | null;
+	/** The last paint's scene viewport and scroll, when a pan may slide its pixels instead. */
+	slidable: { from: readonly unknown[]; content: number; view: Rect; x: number; y: number } | null;
+	/** Bumped when `emitted` changes. */
+	emittedRevision: number;
 	rafHandle: number;
+	revision: SceneRevision;
 }
 
 /** Minimal shape of the `window.ExcalidrawLib` global the Excalidraw plugin injects per-window (PackageManager.ts). */
@@ -242,11 +255,52 @@ function paint(leaf: WorkspaceLeaf, state: FrontOfEmbedState): void {
 	if (canvas.width !== staticCanvas.width || canvas.height !== staticCanvas.height) {
 		canvas.width = staticCanvas.width;
 		canvas.height = staticCanvas.height;
+		state.paintedFrom = null; // Resizing cleared it.
 	}
 
 	const appState = api.getAppState();
 	const zoom = appState.zoom.value;
 	const { scrollX, scrollY } = appState;
+	// Only the compatible renderer says when it redrew the pixels copied below.
+	// Without that count there is no telling, so every frame has to be painted.
+	const { sceneRenderCount: renderCount, sceneContentCount: contentCount, sceneCamera, sceneDamage } =
+		staticCanvas as { sceneRenderCount?: number; sceneContentCount?: number; sceneCamera?: string;
+			sceneDamage?: readonly (readonly [number, number, number, number])[] | null };
+	const pixelRatio = (windowOf(leaf) ?? window).devicePixelRatio || 1;
+	const content = [staticCanvas, canvas.width, canvas.height, zoom, appState.theme,
+		pixelRatio, state.candidates, state.emittedRevision];
+	const source = [renderCount, scrollX, scrollY, ...content];
+	const same = (a: readonly unknown[] | undefined | null, b: readonly unknown[]) => !!a?.every((value, i) => value === b[i]);
+	if (state.painted && renderCount !== undefined && same(state.paintedFrom, source)) return;
+	state.paintedFrom = source;
+
+	// Panning moves the scene by whole device pixels (`snapScrollToDevicePixels`),
+	// so pixels already copied only have to follow. Submitting this canvas again
+	// each frame cost as much as drawing the Board itself.
+	const x = Math.round(scrollX * zoom * pixelRatio), y = Math.round(scrollY * zoom * pixelRatio);
+	const view: Rect = { id: "", minX: -scrollX, minY: -scrollY,
+		maxX: -scrollX + canvas.width / (zoom * pixelRatio), maxY: -scrollY + canvas.height / (zoom * pixelRatio) };
+	const current = sceneCamera === [x, y, zoom].join();
+	/** Whether the pixels copied last time are still what Excalidraw's canvas shows there. */
+	const isUntouched = (since: number) => {
+		if (contentCount === since) return true;
+		if (contentCount !== since + 1 || !sceneDamage || !current) return false;
+		const scale = zoom * pixelRatio;
+		return state.pieces.every(piece => sceneDamage.every(([x1, y1, x2, y2]) =>
+			piece.maxX * scale + x <= x1 || piece.minX * scale + x >= x2 || piece.maxY * scale + y <= y1 || piece.minY * scale + y >= y2));
+	};
+	if (state.painted && state.slidable && same(state.slidable.from, content) && isUntouched(state.slidable.content) && showsOnlyPainted(state.pieces, view, state.slidable.view)) {
+		state.slidable.content = contentCount ?? 0;
+		const dx = (x - state.slidable.x) / pixelRatio, dy = (y - state.slidable.y) / pixelRatio;
+		const transform = dx || dy ? `translate(${dx}px, ${dy}px)` : "";
+		if (canvas.style.transform !== transform) canvas.style.transform = transform;
+		return;
+	}
+	if (canvas.style.transform) canvas.style.transform = "";
+	// Anything drawn rather than copied is not limited to `pieces`.
+	const copiesOnly = hasCopiesOnly(state.candidates);
+	// Excalidraw's canvas can still show the previous frame; those pixels are not worth keeping.
+	state.slidable = contentCount !== undefined && copiesOnly && current ? { from: content, content: contentCount, view, x, y } : null;
 	const cssWidth = state.root.clientWidth;
 	const cssHeight = state.root.clientHeight;
 	// The scale Excalidraw *drew* with, which is what the masks have to agree with.
@@ -284,7 +338,7 @@ function paint(leaf: WorkspaceLeaf, state: FrontOfEmbedState): void {
 	const blitted: typeof drawn = [];
 	for (const { element, plan, placement, signature } of state.candidates) {
 		if (plan.kind === "image") {
-			blitted.push({ element, placement, plan });
+			if (element.angle) blitted.push({ element, placement, plan }); // The rest are `pieces`.
 			continue;
 		}
 		if (plan.kind === "text") {
@@ -303,6 +357,25 @@ function paint(leaf: WorkspaceLeaf, state: FrontOfEmbedState): void {
 	ctx.clearRect(0, 0, cssWidth, cssHeight);
 	ctx.lineJoin = "round";
 	ctx.lineCap = "round";
+
+	// An upright image needs no stencil: copying each piece of it that lies over an
+	// embeddable gives the same pixels, without masking and copying the whole Board.
+	if (state.pieces.length > 0) {
+		ctx.setTransform(1, 0, 0, 1, 0, 0);
+		const scale = zoom * dpr;
+		for (const { minX, minY, maxX, maxY } of state.pieces) {
+			const x = (minX + scrollX) * scale, y = (minY + scrollY) * scale;
+			const width = (maxX - minX) * scale, height = (maxY - minY) * scale;
+			if (x >= canvas.width || y >= canvas.height || x + width <= 0 || y + height <= 0) continue;
+			ctx.clearRect(x, y, width, height); // Pieces can overlap; copy each once.
+			ctx.drawImage(staticCanvas, x, y, width, height, x, y, width, height);
+		}
+		ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+	}
+	if (blitted.length === 0 && drawn.length === 0) {
+		state.painted = true;
+		return;
+	}
 
 	// Restricted to the embeddables, same reasoning as `frontLayerClipPath`: this
 	// overlay is a *second* copy of elements the static canvas already drew.
@@ -412,6 +485,7 @@ function refreshEmittedGeometry(leaf: WorkspaceLeaf, state: FrontOfEmbedState): 
 		state.inFlight.add(key);
 		void fetchEmittedGeometry(exporter, element)
 			.then((paths) => {
+				state.emittedRevision++;
 				state.emitted.set(element.id, {
 					signature,
 					paths: paths.map((emitted) => ({
@@ -472,10 +546,20 @@ function resolveCandidateElement(
 	return { ...element, x: position.x, y: position.y, angle: 0 };
 }
 
+/** Excalidraw's own array: `readSceneElements` copies, which would look like an edit every time. */
+function sceneElements(leaf: WorkspaceLeaf): readonly RevisionedElement[] {
+	return (getExcalidrawApi(leaf)?.getSceneElements?.() as readonly RevisionedElement[] | undefined) ?? [];
+}
+
+/** Upright images are copied from Excalidraw's canvas; everything else is drawn or masked. */
+function hasCopiesOnly(candidates: FrontOfEmbedState["candidates"]): boolean {
+	return candidates.every(({ element, plan }) => plan.kind === "image" && !element.angle);
+}
+
 /** Which elements go in front, how each is painted and placed, and where they're allowed to paint. Cheap enough to redo per scene change; never per frame. */
-function planCandidates(leaf: WorkspaceLeaf): Pick<FrontOfEmbedState, "candidates" | "clip"> {
+function planCandidates(leaf: WorkspaceLeaf): Pick<FrontOfEmbedState, "candidates" | "clip" | "pieces"> {
 	const elements = readSceneElements(leaf) as readonly FrontOfEmbedElement[] | null;
-	if (!elements) return { candidates: [], clip: [] };
+	if (!elements) return { candidates: [], clip: [], pieces: [] };
 	const lib = windowOf(leaf)?.ExcalidrawLib;
 	const byId = new Map(elements.map((element) => [element.id, element] as const));
 	const candidates: Candidate[] = [];
@@ -493,7 +577,9 @@ function planCandidates(leaf: WorkspaceLeaf): Pick<FrontOfEmbedState, "candidate
 	// front of one of these, so an empty clip here would mean the two disagree --
 	// paint nothing rather than paint unclipped.
 	const clip = candidates.length > 0 ? elements.filter(isFrontOfEmbedEmbeddable).map(elementAABB) : [];
-	return { candidates, clip };
+	const images = candidates.filter(({ element, plan }) => plan.kind === "image" && !element.angle);
+	const pieces = overlappingParts(images.map(({ element }) => elementAABB(element)), clip);
+	return { candidates, clip, pieces };
 }
 
 function setup(leaf: WorkspaceLeaf, _api: LeafScannerApi, scanner: LeafScannerHandle<FrontOfEmbedState>): FrontOfEmbedState | null {
@@ -517,8 +603,13 @@ function setup(leaf: WorkspaceLeaf, _api: LeafScannerApi, scanner: LeafScannerHa
 		emitted: new Map(),
 		inFlight: new Set(),
 		painted: false,
+		paintedFrom: null,
+		slidable: null,
+		emittedRevision: 0,
 		rafHandle: 0,
+		revision: new SceneRevision(),
 	};
+	state.revision.changed(sceneElements(leaf));
 
 	refreshEmittedGeometry(leaf, state);
 	startLoop(leaf, state, scanner);
@@ -526,8 +617,15 @@ function setup(leaf: WorkspaceLeaf, _api: LeafScannerApi, scanner: LeafScannerHa
 }
 
 function scan(leaf: WorkspaceLeaf, state: FrontOfEmbedState, scanner: LeafScannerHandle<FrontOfEmbedState>): void {
+	// The plan is in scene coordinates; the frame loop applies the camera.
+	if (!state.revision.changed(sceneElements(leaf))) {
+		refreshEmittedGeometry(leaf, state); // Retries an export that failed or was not ready.
+		return;
+	}
 	const had = state.candidates.length > 0 || state.painted;
-	Object.assign(state, planCandidates(leaf));
+	const plan = planCandidates(leaf);
+	// Dragging something else leaves the copied pieces alone; keep them recognizable as the same.
+	if (!(hasCopiesOnly(plan.candidates) && hasCopiesOnly(state.candidates) && sameRects(plan.pieces, state.pieces))) Object.assign(state, plan);
 	refreshEmittedGeometry(leaf, state);
 	// Restart the loop when candidates appear, and for one final clearing frame
 	// when the last one disappears.

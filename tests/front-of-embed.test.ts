@@ -1,9 +1,12 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
+import { elementAABB } from "../src/pack-elements";
 import {
 	elementPlacement,
 	isFrontOfEmbedEligible,
 	paintPlanFor,
+	overlappingParts,
+	showsOnlyPainted,
 	planFrontOfEmbedCandidates,
 	type FrontOfEmbedElement,
 } from "../src/front-of-embed";
@@ -76,7 +79,52 @@ describe("isFrontOfEmbedEligible", () => {
 	});
 });
 
+describe("overlappingParts", () => {
+	const rect = (minX: number, minY: number, maxX: number, maxY: number) => ({ id: "a", minX, minY, maxX, maxY });
+	it("cuts a rectangle to each area it overlaps and ignores the rest", () => {
+		assert.deepEqual(
+			overlappingParts([rect(0, 0, 100, 100)], [rect(50, 50, 200, 60), rect(-10, -10, 20, 20), rect(100, 0, 150, 100), rect(300, 0, 400, 100)]),
+			[rect(50, 50, 100, 60), rect(0, 0, 20, 20)],
+		);
+	});
+});
+
+describe("showsOnlyPainted", () => {
+	const rect = (minX: number, minY: number, maxX: number, maxY: number) => ({ id: "a", minX, minY, maxX, maxY });
+	it("allows sliding until a cut-off piece would show more", () => {
+		const painted = rect(0, 0, 100, 100);
+		assert.equal(showsOnlyPainted([rect(20, 20, 40, 40)], rect(15, 0, 115, 100), painted), true);
+		assert.equal(showsOnlyPainted([rect(90, 20, 120, 40)], painted, painted), true);
+		assert.equal(showsOnlyPainted([rect(90, 20, 120, 40)], rect(15, 0, 115, 100), painted), false);
+		assert.equal(showsOnlyPainted([rect(300, 0, 400, 100)], rect(15, 0, 115, 100), painted), true);
+	});
+});
+
 describe("planFrontOfEmbedCandidates", () => {
+	it("finds the same elements as comparing every pair", () => {
+		let seed = 7;
+		const random = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
+		const elements = Array.from({ length: 600 }, (_, i) => {
+			const huge = i % 97 === 0;
+			return {
+				id: `e${i}`, type: random() < 0.2 ? "embeddable" : "rectangle",
+				x: random() * 20000 - 10000, y: random() * 20000 - 10000,
+				width: huge ? 15000 : random() * 400, height: huge ? 9000 : random() * 400, angle: random() < 0.3 ? random() * 6 : 0,
+			} as FrontOfEmbedElement;
+		});
+		const expected = elements.filter((element, i) => {
+			if (element.type === "embeddable") return false;
+			const a = elementAABB(element);
+			return elements.slice(0, i).some(other => {
+				if (other.type !== "embeddable") return false;
+				const b = elementAABB(other);
+				return a.minX < b.maxX - 1e-6 && a.maxX > b.minX + 1e-6 && a.minY < b.maxY - 1e-6 && a.maxY > b.minY + 1e-6;
+			});
+		}).map(element => element.id);
+		assert.ok(expected.length > 50 && expected.length < 550);
+		assert.deepEqual(planFrontOfEmbedCandidates(elements).map(element => element.id), expected);
+	});
+
 	it("calculates rotated bounds once per element per scan, and refreshes after movement", () => {
 		let angleReads = 0;
 		const elements = Array.from({ length: 40 }, (_, index) => el({

@@ -25,6 +25,7 @@ export interface ScannerElement {
 	fileId?: string | null;
 	link?: string | null;
 	isDeleted?: boolean;
+	version?: number;
 }
 
 /** The slice of the Excalidraw imperative API a per-view scanner needs. */

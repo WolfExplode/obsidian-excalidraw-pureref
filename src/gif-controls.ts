@@ -99,22 +99,30 @@ function selectedSession(state: State): Session | undefined {
 
 function updateBar(state: State): void {
 	const session = selectedSession(state);
-	state.bar.hidden = !session?.ready;
+	// Runs every frame: even an unchanged attribute makes the browser restyle.
+	const hidden = !session?.ready;
+	if (state.bar.hidden !== hidden) state.bar.hidden = hidden;
 	if (!session?.ready) return;
 	const player = session.player;
 	const playLabel = player.playing ? "Pause" : "Play";
 	if (state.play.textContent !== playLabel) state.play.textContent = playLabel;
-	state.play.setAttribute("aria-label", player.playing ? "Pause GIF" : "Play GIF");
-	state.slider.max = String(player.frameCount - 1);
-	state.slider.value = String(player.frame);
+	const playAria = `${playLabel} GIF`;
+	if (state.play.getAttribute("aria-label") !== playAria) state.play.setAttribute("aria-label", playAria);
+	const last = String(player.frameCount - 1), frame = String(player.frame);
+	if (state.slider.max !== last) state.slider.max = last;
+	if (state.slider.value !== frame) state.slider.value = frame;
 	const count = `${player.frame + 1} / ${player.frameCount}`;
 	if (state.counter.textContent !== count) state.counter.textContent = count;
-	state.speed.value = String(player.speed);
+	const speed = String(player.speed);
+	if (state.speed.value !== speed) state.speed.value = speed;
 	const box = session.img.getBoundingClientRect();
 	const root = state.root.getBoundingClientRect();
 	const width = state.bar.offsetWidth;
-	state.bar.style.left = `${Math.max(0, Math.min(root.width - width, box.left - root.left + (box.width - width) / 2))}px`;
-	state.bar.style.top = `${Math.max(0, Math.min(root.height - state.bar.offsetHeight, box.bottom - root.top + 8))}px`;
+	const height = state.bar.offsetHeight;
+	const left = `${Math.max(0, Math.min(root.width - width, box.left - root.left + (box.width - width) / 2))}px`;
+	const top = `${Math.max(0, Math.min(root.height - height, box.bottom - root.top + 8))}px`;
+	if (state.bar.style.left !== left) state.bar.style.left = left;
+	if (state.bar.style.top !== top) state.bar.style.top = top;
 }
 
 function report(error: unknown): void {

@@ -54,6 +54,8 @@ The 2.x export contract is in [ADR 0014](adr/0014-export-board-to-pureref-2x.md)
 | The plugin Settings tab or its search indexing | [Obsidian declarative settings](integrations/obsidian-declarative-settings.md) |
 | Local media loaded by URL in any window (`file://` vs `getResourcePath`) | [Media URL schemes](integrations/obsidian-media-url-schemes.md) |
 | Anything that has to land on the pixels Excalidraw drew for a line, arrow, or freedraw | [Excalidraw linear-element canvas offset](integrations/excalidraw-linear-element-canvas-offset.md) |
+| Anything that runs on every frame or every Excalidraw `onChange` | [ADR 0018](adr/0018-large-boards.md) |
+| Pan or zoom performance on Boards with many embeds | [Embeds and `--scene-zoom`](integrations/excalidraw-embed-scene-zoom.md) |
 | Architecture, scope, or product-boundary changes | The relevant [ADR](adr/) before implementation |
 | Transparent Popouts or `Uncaught illegal access` | The relevant [investigation](investigations/) and its linked ADRs; do not treat experimental routes as current behavior |
 
@@ -65,6 +67,8 @@ The earlier image render-cache trial is recorded in
 [ADR 0016](adr/0016-experimental-image-render-cache.md).
 The accepted smooth-image-navigation feature and compatible renderer requirement
 are recorded in [ADR 0017](adr/0017-smooth-image-navigation.md).
+How Boards with thousands of images stay usable, and what that needs from the
+renderer and from Obsidian Excalidraw, is in [ADR 0018](adr/0018-large-boards.md).
 
 Investigation documents preserve observed evidence and paths that were rejected,
 paused, or still uncertain. They are useful for avoiding repeated work, but they
