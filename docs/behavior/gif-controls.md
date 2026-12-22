@@ -24,6 +24,30 @@ their files, following the existing PureRef import path. Before insertion, failu
 delete only the newly created PNG. Once insertion has started, an unconfirmed
 outcome retains the PNG to avoid deleting a possibly referenced attachment.
 
+## Boards with many GIFs
+
+Chromium decodes every visible GIF at its full size, however small it is drawn.
+`src/gif-freeze.ts` therefore limits how many animate at once: the GIFs shown
+largest play until their combined native size reaches 4 megapixels
+(`GIF_PLAYBACK_BUDGET` in `src/gif-budget.ts`), and the rest show a still frame. The still is the first
+frame, or the fullest of eight sampled frames when the first is empty.
+The largest always plays, and so does a GIF that is selected on its own, hovered
+as an active embed, or already under the GIF controls. Zooming in leaves fewer
+GIFs on screen, so they resume. Nothing is written to the Board, and unloading
+the plugin restores native playback. Animated WebP/APNG, remote GIFs and the F10
+read-only window are not limited.
+
+Measured on a Board with 178 visible GIFs (40 MP): 3,698 frames decoded in four
+seconds, using 13 CPU-seconds, with the main thread waiting on commits for 37% of
+that time. Chromium 138 has no CSS control for pausing animated images, so the
+still is a small canvas over the hidden image.
+
+The limit helps navigation less. An identical scripted pan and zoom, run twice
+each way with the plugin off and on (2026-12-21), cut decoding from about 15.7 to
+1.6 CPU-seconds and halved main-thread long tasks, but the frame rate only rose
+from 13 to 15 fps. What remains is per-frame script, style recalculation and
+layerization on the main thread, not GIF decoding.
+
 Manual verification: select a GIF in each editable window, pause, scrub quickly,
 change speed, extract, undo/redo, and reopen the Board to confirm PNG persistence.
 Close the Board or disable the host plugin during decoding to check cleanup.

@@ -14,6 +14,7 @@ import { attachImportConflictBatch } from "src/import-conflict-batch";
 import { attachVideoAspectCorrector } from "src/video-aspect";
 import { attachMediaAutoPack } from "src/media-auto-pack";
 import { attachGifControls } from "src/gif-controls";
+import { attachGifFreeze } from "src/gif-freeze";
 import { attachSelectionStatus } from "src/selection-status";
 import { attachBoardSearch } from "src/board-search";
 import { attachImageNavigation } from "src/image-navigation";
@@ -99,6 +100,7 @@ export default class ExcalidrawPureRefPlugin extends Plugin {
 		// media newly created by an import; it seeds existing Board content first.
 		this.register(attachMediaAutoPack(this));
 		this.register(attachGifControls(this));
+		this.register(attachGifFreeze(this));
 		this.register(attachSelectionStatus(this));
 		this.register(attachBoardSearch(this));
 		this.register(attachImageNavigation(this));

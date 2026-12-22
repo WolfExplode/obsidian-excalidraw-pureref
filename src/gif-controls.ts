@@ -218,7 +218,8 @@ export function attachGifControls(plugin: ExcalidrawPureRefPlugin): () => void {
 			const animate = (time: number) => {
 				if (state.disposed) return;
 				for (const session of state.sessions.values()) {
-					if (!session.ready || !session.img.isConnected) continue;
+					// No offsetParent means detached, or hidden by Excalidraw while off-screen.
+					if (!session.ready || !session.img.offsetParent) continue;
 					void session.player.tick(time).catch(error => { session.player.playing = false; report(error); });
 				}
 				updateBar(state);

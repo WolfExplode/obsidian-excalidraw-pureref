@@ -8,7 +8,7 @@ find the right context before changing code or investigating behavior.
 | You need to | Start here | Then use |
 | --- | --- | --- |
 | Understand a user-visible gesture, shortcut, or board behavior | [Behavior](behavior/) | [Interaction overrides](behavior/user-interaction-overrides.md) |
-| Control a GIF or extract a frame | [GIF controls](behavior/gif-controls.md) | — |
+| Control a GIF, extract a frame, or see why some GIFs are still | [GIF controls](behavior/gif-controls.md) | — |
 | Understand calculation and import feedback | [Board activity](behavior/board-activity.md) | — |
 | Change code that crosses an Obsidian, Excalidraw, Electron, or plugin boundary | [Integrations](integrations/) | The guide for that boundary |
 | Understand a durable architectural or product decision | [ADRs](adr/) | The ADR covering the decision |

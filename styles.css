@@ -114,6 +114,17 @@ body.epr-popout-mode .view-content {
 	object-fit: contain;
 	pointer-events: none;
 }
+.epr-gif-frozen { position: relative; }
+/* Chromium stops decoding an animated image it does not paint (src/gif-freeze.ts). */
+.epr-gif-frozen > img { visibility: hidden; }
+.epr-gif-still {
+	position: absolute;
+	inset: 0;
+	width: 100%;
+	height: 100%;
+	object-fit: cover; /* Matches the native image rule above. */
+	pointer-events: none;
+}
 .epr-gif-controls {
 	position: absolute;
 	z-index: 20;

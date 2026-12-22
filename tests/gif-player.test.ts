@@ -44,6 +44,16 @@ test("GIF playback uses individual durations and speed; stepping wraps and pause
 	f.player.dispose(); assert.equal(f.decoderClosed(), true);
 });
 
+test("late frames do not slow playback, and a stall does not cause a burst", async () => {
+	const f = fixture(); await f.player.init(); // Frame delays are 100, 200, 300, 400 ms.
+	f.time(130); await f.player.tick(130); assert.equal(f.player.frame, 1);
+	f.time(299); await f.player.tick(299); assert.equal(f.player.frame, 1);
+	f.time(300); await f.player.tick(300); assert.equal(f.player.frame, 2);
+	f.time(9000); await f.player.tick(9000); assert.equal(f.player.frame, 3);
+	await f.player.tick(9000); assert.equal(f.player.frame, 0);
+	await f.player.tick(9000); assert.equal(f.player.frame, 0);
+});
+
 test("rapid scrubbing renders the latest request and closes superseded decoded frames", async () => {
 	const f = fixture(); await f.player.init(); f.defer();
 	const pending = f.player.seek(1);

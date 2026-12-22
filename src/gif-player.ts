@@ -76,7 +76,12 @@ export class GifPlayer {
 		return this.seek((this.wanted + delta + this.frameCount) % this.frameCount);
 	}
 	async tick(time: number): Promise<void> {
-		if (this.playing && !this.rendering && time >= this.due) await this.seek((this.frame + 1) % this.frameCount);
+		if (!this.playing || this.rendering || time < this.due) return;
+		const due = this.due, next = (this.frame + 1) % this.frameCount;
+		await this.seek(next);
+		// Time the next frame from when this one was due, not from when it finished
+		// drawing, or decode time slows playback. After a stall, resume from now.
+		if (this.playing && this.frame === next) this.due = Math.max(due + this.duration / this.speed, this.now());
 	}
 	async snapshot(): Promise<Blob> {
 		this.playing = false;
