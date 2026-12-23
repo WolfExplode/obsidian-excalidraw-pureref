@@ -7,8 +7,7 @@
  * per press (packages/element/src/zindex.ts, shiftElementsByOne), regardless of
  * whether that neighbor visually overlaps the selection at all. A selection
  * stuck behind a long run of elements it doesn't even touch still needs one
- * press per element in that run before anything appears to move. See
- * docs/behavior/overlap-aware-zorder.md.
+ * press per element in that run before anything appears to move.
  */
 
 import { elementAABB, type PackElement, type Rect } from "./pack-elements";

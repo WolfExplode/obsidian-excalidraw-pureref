@@ -4,7 +4,7 @@
  * (packages/element/src/linearElementEditor.ts) and the pieces it calls
  * through (`getSegmentMidPoint`, `getPointGlobalCoordinates`,
  * `deconstructLinearOrFreeDrawElement`, `curvePointAtLength`), because none of
- * it is exposed on `window.ExcalidrawLib` -- see docs/behavior/front-of-embed-rendering.md.
+ * it is exposed on `window.ExcalidrawLib`.
  *
  * Excalidraw ignores an arrow label's stored `x`/`y` and recomputes its position
  * from the arrow's current `points`. Placement depends on point-count parity:

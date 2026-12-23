@@ -1,5 +1,5 @@
 /** Put on the window's <body>; styles.css hides chrome by it. */
-export const CHROME_HIDDEN_CLASS = "epr-popout-mode";
+export const CHROME_HIDDEN_CLASS = "epr-chrome-hidden";
 
 const HIDE_SELECTORS = [
 	".workspace-ribbon",

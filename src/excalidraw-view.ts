@@ -23,7 +23,7 @@ import {
 /**
  * The Excalidraw community plugin registers its view under this type id.
  * We only ever check the view type / file extension from the outside —
- * per ADR 0001 we never import or depend on the Excalidraw plugin's own code.
+ * we never import or depend on the Excalidraw plugin's own code.
  */
 export const EXCALIDRAW_VIEW_TYPE = "excalidraw";
 
@@ -57,7 +57,7 @@ interface ExcalidrawViewState extends ExcalidrawViewport {
 }
 
 /**
- * The Excalidraw view's live imperative API. Per ADR 0001 we depend only on this
+ * The Excalidraw view's live imperative API. We depend only on this
  * public runtime object (the same one the Excalidraw React host exposes), never
  * on the plugin's source. Shapes are the minimal slice we read/write.
  */
@@ -548,7 +548,7 @@ function applyPack(
 
 /**
  * Overlap-aware Bring Forward / Send Backward for the current selection (see
- * docs/behavior/overlap-aware-zorder.md and zorder.ts). Writes the reordered
+ * zorder.ts). Writes the reordered
  * scene as one undoable history entry, mirroring applyPack's updateScene call.
  *
  * Returns false -- a deliberate no-op -- when there's no selection, nothing

@@ -7,7 +7,7 @@ import { exportSelectedMedia } from "src/media-export";
 import { importPureRefFile, promptPureRefDrop } from "src/pur2-import";
 import { exportBoardToPureRef } from "src/pur1-export";
 import { attachBoardGestures } from "src/board-gestures";
-import { attachPopoutDropBridge } from "src/popout-drop-bridge";
+import { attachDropBridge } from "src/drop-bridge";
 import { attachInsertModalAutoConfirm } from "src/insert-modal-autoconfirm";
 import { attachImportConflictBatch } from "src/import-conflict-batch";
 import { attachVideoAspectCorrector } from "src/video-aspect";
@@ -116,13 +116,12 @@ export default class ExcalidrawPureRefPlugin extends Plugin {
 		this.register(attachImportConflictBatch(window.document));
 		// Sanitize wikilink-unsafe characters out of dropped attachment filenames. Only
 		// intervenes when a name needs it; Excalidraw imports everything else itself.
-		this.register(attachPopoutDropBridge(window.document, {
+		this.register(attachDropBridge(window.document, {
 			onPureRefDrop: (event, files, link) => promptPureRefDrop(this, event, files, link),
 		}));
 		// Makes elements already in front of an embeddable per scene z-order
 		// actually render in front of it, by copying Excalidraw's own static canvas
-		// onto a DOM overlay through a mask of those elements' shapes -- see
-		// docs/behavior/front-of-embed-rendering.md and ADR 0010. Spans the main
+		// onto a DOM overlay through a mask of those elements' shapes. Spans the main
 		// window and every Popout via the same leaf-scanner lifecycle as the
 		// correctors above.
 		this.register(attachFrontOfEmbedRendering(this));

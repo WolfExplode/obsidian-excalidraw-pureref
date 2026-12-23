@@ -16,7 +16,7 @@ interface AppWithPlugins {
  *
  * Only for the Transparent editor's window: it has its own copy of Excalidraw's
  * settings, shows a single Board, and cannot save settings, so there is nothing
- * to restore. Per ADR 0001 this reaches into the running plugin from outside.
+ * to restore. This reaches into the running plugin from outside.
  */
 export function disableAutomaticFit(app: App, keepCamera: boolean): void {
 	const settings = (app as unknown as AppWithPlugins).plugins?.plugins?.["obsidian-excalidraw-plugin"]?.settings;

@@ -10,7 +10,7 @@
  * button*, click that button for you. When it offers more than one option we
  * leave it alone so your choice is never made for you.
  *
- * This reaches into another plugin's modal DOM by design (per ADR 0001 we don't
+ * This reaches into another plugin's modal DOM by design (we don't
  * import its code). It keys on standard Obsidian structure — the plugin builds
  * the modal with `Modal` + `Setting.addButton`, so the action buttons are always
  * `.setting-item-control button` and the close button is not — and on the

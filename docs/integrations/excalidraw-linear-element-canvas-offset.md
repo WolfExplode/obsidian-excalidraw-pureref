@@ -39,5 +39,4 @@ also define the rotation pivot used by Excalidraw's canvas placement. If upstrea
 changes either placement or bounds semantics, update this compensation and its
 tests together.
 
-See also [Front-of-embed rendering](../behavior/front-of-embed-rendering.md) and
-[ADR 0010](../adr/0010-front-of-embed-rendering.md).
+See also [front-of-embed-view.ts](../../src/front-of-embed-view.ts).

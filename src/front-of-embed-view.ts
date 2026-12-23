@@ -26,9 +26,7 @@ import { SceneRevision, type RevisionedElement } from "./scene-revision";
 import { attachPerLeafScanner, leafDocument, type LeafScannerApi, type LeafScannerHandle } from "./leaf-scanner";
 
 /**
- * DOM/API glue for Front-of-embed rendering -- see
- * docs/behavior/front-of-embed-rendering.md and
- * docs/adr/0010-front-of-embed-rendering.md for the mechanism this implements.
+ * DOM/API glue for Front-of-embed rendering.
  * front-of-embed.ts (pure, dependency-free) decides WHICH elements need the
  * treatment and HOW each one is painted; this file does the compositing.
  *

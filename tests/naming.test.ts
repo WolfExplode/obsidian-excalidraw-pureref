@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { desanitizeAttachmentName, sanitizeAttachmentName } from "../src/popout-drop-bridge";
+import { desanitizeAttachmentName, sanitizeAttachmentName } from "../src/drop-bridge";
 import { localLinkpath } from "../src/board-render";
 import { importFileMatchesVaultPath } from "../src/import-file-match";
 

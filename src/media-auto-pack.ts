@@ -3,7 +3,7 @@ import { beginBoardActivity, paintBoardActivity } from "./board-activity";
 import type ExcalidrawPureRefPlugin from "../main";
 import { localLinkpath } from "./board-render";
 import { getExcalidrawApi, getSceneElementFile, isExcalidrawLeaf, optimalPackElementsById, readSceneElements, setSelection } from "./excalidraw-view";
-import { desanitizeAttachmentName } from "./popout-drop-bridge";
+import { desanitizeAttachmentName } from "./drop-bridge";
 import { SceneRevision } from "./scene-revision";
 import { attachPerLeafScanner, onEvent, type LeafScannerApi, type LeafScannerHandle } from "./leaf-scanner";
 import { importFileMatchesVaultPath } from "./import-file-match";

@@ -35,7 +35,7 @@ older snapshots, so final packing and selection retain their existing queue-idle
 conditions. Conversion requests bypass batching once the transaction finalizes.
 
 Writing the files is grouped separately, in the patched Excalidraw build; see
-[ADR 0018](../adr/0018-large-boards.md).
+[the patch notes](../patches/README.md).
 
 The pure helper is tested for registration payload merging, stacking and capture
 boundaries, caller completion, failures, partial flushes and teardown. Live

@@ -28,8 +28,7 @@ export interface HotkeyActionDef {
  * Every user-configurable hotkey in the plugin, "key" actions (a specific
  * modifiers+key chord) and "modifier" actions (only the modifier chord is
  * rebindable; the physical key/direction is fixed by what the gesture means).
- * See docs/adr and CONTEXT.md's hotkey-config section for the actions
- * deliberately left OUT of this list: modal-transform internals (Escape/
+ * Deliberately left OUT of this list: modal-transform internals (Escape/
  * Enter/digits), the Board-scoped Alt+R reset, Alt+S reset, and X→Delete —
  * those are operation semantics, not top-level triggers.
  */

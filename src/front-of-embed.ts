@@ -2,8 +2,6 @@
  * Front-of-embed rendering -- deciding which elements need to appear in front of
  * an embeddable, and how each one is painted, working around Excalidraw always
  * painting embeddables above the canvas-drawn layer regardless of scene z-order.
- * See docs/behavior/front-of-embed-rendering.md and
- * docs/adr/0010-front-of-embed-rendering.md.
  *
  * The view layer paints those elements onto an overlay canvas. Almost every one
  * of them is drawn from the paths Excalidraw itself emitted, in the colours it
@@ -142,7 +140,7 @@ export function overlappingParts(rects: readonly Rect[], areas: readonly Rect[])
  * for a label depends on what it labels.
  *
  * Grouping is deliberately NOT a bail-out, unlike in
- * docs/behavior/overlap-aware-zorder.md. That feature *reorders* elements, which
+ * overlap-aware z-order (zorder.ts). That feature *reorders* elements, which
  * is where Excalidraw's group z-order rules get non-trivial; this one only reads
  * the order that already exists. Excalidraw renders in array order and keeps a
  * group's members contiguous in that array, so "positioned after the embeddable"
@@ -182,9 +180,7 @@ export function isFrontOfEmbedEligible(
 
 /**
  * Whether an element is an embeddable this mechanism treats as something to get
- * in front of. Exported for front-of-embed-layer.ts, which clips the read-only
- * front layer to exactly these -- the same set the candidates below were tested
- * against.
+ * in front of.
  */
 export function isFrontOfEmbedEmbeddable(element: FrontOfEmbedElement): boolean {
 	if (element.isDeleted) return false;
@@ -210,8 +206,7 @@ export function isFrontOfEmbedEmbeddable(element: FrontOfEmbedElement): boolean 
  *
  * Deliberately does not distinguish *which* embeddable(s) an element is in front
  * of, or slice the overlay by depth -- a board with multiple embeddables at
- * interleaved depths is a documented known limitation. See "Known limitations"
- * in docs/behavior/front-of-embed-rendering.md.
+ * interleaved depths is a known limitation.
  */
 export function planFrontOfEmbedCandidates(
 	allElements: readonly FrontOfEmbedElement[],
@@ -342,7 +337,7 @@ export function elementPlacement(element: FrontOfEmbedElement, bounds: AbsoluteB
  *
  * There is no reconstructed geometry and no fallback shape. An element whose
  * export has not landed yet is simply not painted this frame and stays behind
- * the embeddable until it has -- see docs/behavior/front-of-embed-rendering.md.
+ * the embeddable until it has.
  */
 export type PaintPlan =
 	| { kind: "emitted" }

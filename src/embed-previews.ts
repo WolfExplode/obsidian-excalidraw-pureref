@@ -56,7 +56,7 @@ async function createPreview(win: Window & typeof globalThis, element: SceneElem
 
 /**
  * Draws embeds that are tiny on screen as stills on Excalidraw's own canvas, so
- * that a zoomed-out Board moves as one picture. See docs/adr/0018-large-boards.md.
+ * that a zoomed-out Board moves as one picture.
  */
 export function attachEmbedPreviews(plugin: ExcalidrawPureRefPlugin): () => void {
 	return attachPerLeafScanner<State>(plugin, {

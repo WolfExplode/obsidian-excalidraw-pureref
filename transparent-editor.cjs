@@ -1,12 +1,11 @@
 "use strict";
 
 /*
- * Main-process side of the Transparent editor (ADR 0019).
+ * Main-process side of the Transparent editor.
  *
  * Creates a transparent window that loads Obsidian's own page, and owns its
  * lifetime. The window is constructed here, not by `window.open`, because that is
- * the only kind that composites see-through (see the transparent Popout
- * investigation).
+ * the only kind that composites see-through.
  *
  * Closing is cooperative: the page must save its Board first, so a close request
  * is held until the page answers. A page that never got ready, crashed, or

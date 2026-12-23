@@ -8,11 +8,13 @@ record.
 - [CONTEXT.md](CONTEXT.md) — the project's vocabulary. Board, Transparent editor, host plugin,
   and Excalidraw canvas are defined terms with names this project deliberately
   avoids. Use them in code, comments, and commit messages.
-- [docs/README.md](docs/README.md) — routes to behavior guides, integration
-  contracts, ADRs, and investigations by intent. Read the relevant guide before
-  changing code that crosses an Obsidian, Excalidraw, or Electron boundary; an
-  ADR before changing architecture or scope. Investigations record evidence and
-  rejected routes — they are not accepted plans.
+- [docs/integrations/](docs/integrations/) — contracts with Obsidian, Excalidraw,
+  and Electron. Read the relevant guide before changing code that crosses one of
+  those boundaries.
+- [docs/behavior/user-interaction-overrides.md](docs/behavior/user-interaction-overrides.md)
+  — every shortcut and gesture the plugin changes.
+- [docs/patches/README.md](docs/patches/README.md) — the patched Excalidraw
+  renderer and how to build it.
 
 ## `excalidraw-pureref` build workflow
 
@@ -33,16 +35,14 @@ verify yourself.
 
 ## Obsidian DevTools debugging
 
-The `obsidian-devtools-mcp` server (in the repository root, gitignored) connects
-to Obsidian over CDP on port 9222 to read the console, evaluate script, and reload
+The `obsidian-devtools-mcp` server (its own repository, next to this one) connects
+to Obsidian over CDP on port 9332 to read the console, evaluate script, and reload
 the plugin.
 
-**Obsidian must have been launched with `--remote-debugging-port=9222`.** Starting
-it normally from the tray or icon does not open the port, and every tool then
-fails. `launch-obsidian-debug.ps1` (or its `.bat` wrapper) quits a running
-Obsidian and relaunches it with the flag; the system-wide executable is
-`C:\Program Files\Obsidian\Obsidian.exe`. Confirm the endpoint with
-`Invoke-RestMethod http://localhost:9222/json`.
+**Obsidian must have its DevTools port open.** The MCP Port plugin, which ships in
+that repository, does this: on a fresh launch it restarts Obsidian once with the
+port on 9332. If every tool fails, check that the plugin is enabled. Confirm the
+endpoint with `Invoke-RestMethod http://localhost:9332/json`.
 
 - **Connect before reproducing.** Console capture starts at connect — anything
   logged earlier is not retrievable.
@@ -69,7 +69,7 @@ app keeps the old behavior, which is indistinguishable from "the fix didn't work
   itself, and needs one full Obsidian restart.
 - **An open Transparent editor.** It is a separate Obsidian page with its own copy
   of the plugin. A reload saves and closes it; open it again to get the new build.
-  In that window `.obsidian` is read-only (ADR 0019), so nothing there can save
+  In that window `.obsidian` is read-only, so nothing there can save
   settings or plugin data.
 
 Do not confirm main-process state by reading it back through the
@@ -167,7 +167,7 @@ upstream repos into `reference/` under the directory names below to restore it.
 The contents:
 
 - `reference/excalidraw-master/` — the full Excalidraw repo; use it as ground truth for core behavior, app state, and internals.
-- `reference/obsidian-excalidraw-plugin-master/` — the full Obsidian Excalidraw community plugin repo; use it for the Obsidian integration layer. Two anchors worth knowing: `ExcalidrawView.semaphores` (incl. `justLoaded`, set and cleared around loading the saved scene) and `ExcalidrawData.scene`, the on-disk scene parsed synchronously at load. The latter is the reliable way to tell "this was saved in the file" from "this is on screen right now", and is what the native-size correctors' persisted-seed logic rests on (`getPersistedImageSeed` / `getPersistedEmbeddableSeed`).
+- `reference/obsidian-excalidraw-plugin/` — the full Obsidian Excalidraw community plugin repo; use it for the Obsidian integration layer. Two anchors worth knowing: `ExcalidrawView.semaphores` (incl. `justLoaded`, set and cleared around loading the saved scene) and `ExcalidrawData.scene`, the on-disk scene parsed synchronously at load. The latter is the reliable way to tell "this was saved in the file" from "this is on screen right now", and is what the native-size correctors' persisted-seed logic rests on (`getPersistedImageSeed` / `getPersistedEmbeddableSeed`).
 - `reference/excalidraw-docs/` — Excalidraw / ExcalidrawAutomate documentation, including `ExcalidrawAutomate full library for LLM training.md` and `source-mdx/`. Use for the Obsidian plugin's scripting/automation API.
 - `reference/PureRef-format-main/` — PureRef file-format reference.
 - `reference/obsidian-synaptic-hatch-master/`, `reference/obsidian-ui-tweaker-master/` — other Obsidian plugins kept for reference/patterns.

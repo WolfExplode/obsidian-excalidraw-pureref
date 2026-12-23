@@ -19,7 +19,7 @@ import type { TransparentEditorBoard, TransparentEditorSession } from "./transpa
 import { attachWindowDrag } from "./window-drag";
 
 /**
- * The plugin's side inside the Transparent editor window (ADR 0019): shows one
+ * The plugin's side inside the Transparent editor window: shows one
  * Board without chrome or background, and saves it before the window closes.
  * transparent-editor.ts is the counterpart in the user's normal Obsidian window.
  */

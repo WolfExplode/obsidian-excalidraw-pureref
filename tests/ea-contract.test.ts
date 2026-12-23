@@ -19,7 +19,7 @@ import { fileURLToPath } from "node:url";
  * method just does nothing instead of throwing). This test closes that gap by
  * grepping the vendored upstream source directly.
  *
- * SOURCE OF TRUTH: reference/obsidian-excalidraw-plugin-master, a local-only
+ * SOURCE OF TRUTH: reference/obsidian-excalidraw-plugin, a local-only
  * checkout documented in AGENTS.md ("Reference material"). It is gitignored,
  * so on a fresh clone (or in CI) it won't exist — every test below skips
  * itself with a pointer to AGENTS.md rather than failing, since its absence
@@ -28,7 +28,7 @@ import { fileURLToPath } from "node:url";
  * WHAT THIS DOES NOT CATCH: the vendored copy is a point-in-time snapshot,
  * not the live installed plugin — see the existing project lesson that a
  * vendored/declared API surface can lag what's actually shipped. Re-pull
- * reference/obsidian-excalidraw-plugin-master periodically (see AGENTS.md) so
+ * reference/obsidian-excalidraw-plugin periodically (see AGENTS.md) so
  * this test is checking against something reasonably current, and still
  * exercise the real feature in the live app before trusting this alone.
  */
@@ -38,7 +38,7 @@ const eaSourcePath = join(
 	testsDir,
 	"..",
 	"reference",
-	"obsidian-excalidraw-plugin-master",
+	"obsidian-excalidraw-plugin",
 	"src",
 	"shared",
 	"ExcalidrawAutomate.ts",
@@ -77,7 +77,7 @@ const USED_EA_METHODS = [
 
 describe("ExcalidrawAutomate contract (vs. vendored upstream source)", () => {
 	if (!eaSourceAvailable) {
-		it("skipped: reference/obsidian-excalidraw-plugin-master not checked out locally", { skip: true }, () => {});
+		it("skipped: reference/obsidian-excalidraw-plugin not checked out locally", { skip: true }, () => {});
 		return;
 	}
 

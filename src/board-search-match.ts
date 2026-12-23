@@ -1,4 +1,4 @@
-import { desanitizeAttachmentName } from "./popout-drop-bridge";
+import { desanitizeAttachmentName } from "./drop-bridge";
 
 /** Search metadata only; Excalidraw retains its native text/frame-name results. */
 export interface BoardSearchCandidate {

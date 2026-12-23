@@ -13,7 +13,7 @@ automatically; the hotkey controls must continue to persist through
 The **Smooth image navigation** toggle persists through `ImageNavigationSettings`
 and the same shared `PluginDataWriter`, so it cannot overwrite geometry or
 hotkey changes. It defaults on, but requires the compatible renderer described
-in [ADR 0017](../adr/0017-smooth-image-navigation.md).
+in [the renderer handoff](../patches/README.md).
 
 Do not add a `display()` implementation as a fallback unless the plugin's
 minimum Obsidian version is deliberately lowered below 1.13.0. On 1.13.0+ a

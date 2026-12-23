@@ -6,7 +6,7 @@ This is a workaround for an Obsidian vault-attachment limitation, not an
 Excalidraw interaction override. It applies to any file dropped for import
 whose name contains one of `# ^ [ ] |`.
 
-Implementation lives in [popout-drop-bridge.ts](../../src/popout-drop-bridge.ts)
+Implementation lives in [drop-bridge.ts](../../src/drop-bridge.ts)
 (`sanitizeAttachmentName` / `desanitizeAttachmentName`), reused by
 [media-auto-pack.ts](../../src/media-auto-pack.ts) for import-tracking name
 matching.

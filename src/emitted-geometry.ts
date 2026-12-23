@@ -1,8 +1,7 @@
 /**
  * The geometry Excalidraw itself emits for an element, via `exportToSvg`, whose
  * `<path>` data drops straight into a `Path2D`. This is where a drawn
- * candidate's shape, colour, stroke width and dash pattern all come from -- see
- * docs/behavior/front-of-embed-rendering.md.
+ * candidate's shape, colour, stroke width and dash pattern all come from.
  *
  * `exportToSvg` is async, and there is no synchronous per-element geometry API
  * anywhere on `ExcalidrawLib`, so this is necessarily a cache. What keeps that

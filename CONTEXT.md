@@ -38,7 +38,7 @@ The host plugin's behavior of making a non-embeddable element (an image, a drawn
 _Avoid_: Overlay (too generic), always-on-top layer
 
 **Transparent editor**:
-The always-on-top, transparent, frameless window that presents exactly one editable Board. It runs a second Obsidian page. While a Board is there, it is not live in any tab. See ADR 0019.
+The always-on-top, transparent, frameless window that presents exactly one editable Board. It runs a second Obsidian page. While a Board is there, it is not live in any tab.
 _Avoid_: Popout, overlay, PureRef mode
 
 **Standby window**:

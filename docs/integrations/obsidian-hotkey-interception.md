@@ -76,8 +76,7 @@ a per-window closure).
 For the Board-vs-markdown test specifically, `isExcalidrawLeaf(activeLeaf)` is
 the correct signal: the host's "toggle Excalidraw/Markdown" swaps the leaf's view
 *type*, so an active Board is exactly a leaf of type `excalidraw`. No dependency
-on the Excalidraw plugin's code is required (see
-[ADR 0001](../adr/0001-standalone-plugin-depends-on-excalidraw.md)).
+on the Excalidraw plugin's code is required.
 
 ## Known edge
 

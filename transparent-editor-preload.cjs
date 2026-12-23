@@ -1,7 +1,7 @@
 "use strict";
 
 /*
- * Preload for the Transparent editor window (ADR 0019).
+ * Preload for the Transparent editor window.
  *
  * That window loads Obsidian's own page a second time, so a complete second
  * Obsidian runs on the same vault. This file runs before any of Obsidian's code

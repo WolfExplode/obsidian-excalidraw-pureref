@@ -143,7 +143,7 @@ function gifImage(state: State, id: string): HTMLImageElement | null {
 	return embed && state.root.contains(embed) ? embed.querySelector<HTMLImageElement>("img") : null;
 }
 
-async function attachSession(plugin: ExcalidrawPureRefPlugin, leaf: WorkspaceLeaf, state: State,
+async function attachSession(plugin: ExcalidrawPureRefPlugin, state: State,
 	id: string, file: TFile, img: HTMLImageElement): Promise<void> {
 	state.pending.add(id);
 	let session: Session | null = null;
@@ -252,7 +252,7 @@ export function attachGifControls(plugin: ExcalidrawPureRefPlugin): () => void {
 			const file = element ? gifFile(plugin, leaf, element) : null;
 			const img = element ? gifImage(state, element.id) : null;
 			if (element && file && img && !state.sessions.has(element.id) && !state.pending.has(element.id) && !state.failed.has(element.id)) {
-				void attachSession(plugin, leaf, state, element.id, file, img);
+				void attachSession(plugin, state, element.id, file, img);
 			}
 			updateBar(state);
 		},

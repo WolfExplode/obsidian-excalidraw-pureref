@@ -27,5 +27,5 @@ Upstream tracking:
 The host plugin does not patch Excalidraw's renderer. Front-of-embed rendering
 adds a clipped host-owned rendering pass for non-embeddable elements that scene
 z-order places above an overlapping embed. See
-[Front-of-embed rendering](../behavior/front-of-embed-rendering.md) and
-[ADR 0010](../adr/0010-front-of-embed-rendering.md).
+[front-of-embed.ts](../../src/front-of-embed.ts) and
+[front-of-embed-view.ts](../../src/front-of-embed-view.ts).

@@ -1,4 +1,4 @@
-import { desanitizeAttachmentName } from "./popout-drop-bridge";
+import { desanitizeAttachmentName } from "./drop-bridge";
 
 function basename(path: string): string {
 	return path.replace(/\\/g, "/").split("/").pop() ?? path;

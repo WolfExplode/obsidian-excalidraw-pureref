@@ -5,9 +5,8 @@ import { eventMatchesAnyBinding } from "./hotkey-match";
 import type { HotkeyStore } from "./hotkey-store";
 
 /**
- * Overlap-aware Ctrl/Cmd+]/[ (Bring Forward / Send Backward) -- see
- * docs/behavior/overlap-aware-zorder.md for why Excalidraw's native one-slot-
- * per-press step needs this: a selection stuck behind a long run of elements
+ * Overlap-aware Ctrl/Cmd+]/[ (Bring Forward / Send Backward).
+ * Excalidraw's native one-slot-per-press step needs this: a selection stuck behind a long run of elements
  * it doesn't even overlap otherwise needs one press per element in that run.
  *
  * Deliberately leaves Ctrl+Shift+]/[ (Bring to Front / Send to Back) alone --

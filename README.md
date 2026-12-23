@@ -18,8 +18,7 @@ default and can be disabled in Plugin settings.
 
 **Requires the compatible Excalidraw renderer build.** The unmodified public
 Obsidian Excalidraw release uses its normal renderer. See the
-[renderer build handoff](docs/patches/README.md) and
-[feature scope](docs/adr/0017-smooth-image-navigation.md).
+[renderer build handoff](docs/patches/README.md).
 
 ### **Transparent window**
 - **F10** moves the active Board into a see-through, chrome-free, always-on-top
@@ -110,7 +109,9 @@ This plugin is still in development so it is not yet available on [community plu
 
 ## Documentation
 
-The [documentation guide](docs/README.md) routes both users and contributors to the right material.
+- [Interaction reference](docs/behavior/user-interaction-overrides.md): every shortcut and gesture.
+- [Integration notes](docs/integrations/): how the plugin works with Obsidian and Excalidraw.
+- [Renderer patches](docs/patches/README.md): building the compatible Excalidraw renderer.
 
 For contributor workflow and repository-specific guardrails, see [AGENTS.md](AGENTS.md).
 

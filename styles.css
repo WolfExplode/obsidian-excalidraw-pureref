@@ -1,30 +1,30 @@
 /*
  * Chrome hiding for the Transparent editor's window. Applied via the
- * `epr-popout-mode` class on its <body> (src/chrome-hider.ts). Hides Obsidian's
+ * `epr-chrome-hidden` class on its <body> (src/chrome-hider.ts). Hides Obsidian's
  * chrome and Excalidraw's own in-canvas UI, leaving nothing but the drawn canvas.
  */
 
 /* --- Obsidian's own chrome --- */
-body.epr-popout-mode .workspace-ribbon,
-body.epr-popout-mode .workspace-tab-header-container,
-body.epr-popout-mode .view-header,
-body.epr-popout-mode .status-bar,
-body.epr-popout-mode .mod-left-split,
-body.epr-popout-mode .mod-right-split {
+body.epr-chrome-hidden .workspace-ribbon,
+body.epr-chrome-hidden .workspace-tab-header-container,
+body.epr-chrome-hidden .view-header,
+body.epr-chrome-hidden .status-bar,
+body.epr-chrome-hidden .mod-left-split,
+body.epr-chrome-hidden .mod-right-split {
 	display: none !important;
 }
 
 /* --- Excalidraw's own toolbar / style panel / zoom controls / library --- */
-body.epr-popout-mode .layer-ui__wrapper {
+body.epr-chrome-hidden .layer-ui__wrapper {
 	display: none !important;
 }
 
 /* Let the bare canvas fill the entire window now that surrounding
    chrome is gone. */
-body.epr-popout-mode .workspace-tabs,
-body.epr-popout-mode .workspace-leaf,
-body.epr-popout-mode .workspace-leaf-content,
-body.epr-popout-mode .view-content {
+body.epr-chrome-hidden .workspace-tabs,
+body.epr-chrome-hidden .workspace-leaf,
+body.epr-chrome-hidden .workspace-leaf-content,
+body.epr-chrome-hidden .view-content {
 	inset: 0 !important;
 }
 /*

@@ -13,8 +13,7 @@ The host-independent transaction lives in
 the Obsidian/Excalidraw adapter lives in
 [obsidian-excalidraw-generated-images.ts](../../src/obsidian-excalidraw-generated-images.ts).
 [crop-orchestrator.ts](../../src/crop-orchestrator.ts) plans crop geometry and
-hands the resulting patches and files to that boundary. The rotated-crop
-product decision is in [ADR 0009](../adr/0009-image-crop-drag.md).
+hands the resulting patches and files to that boundary.
 
 ## Why this exists
 

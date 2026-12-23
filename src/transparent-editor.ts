@@ -11,7 +11,7 @@ import {
 } from "./excalidraw-view";
 
 /**
- * Obsidian's side of the Transparent editor (ADR 0019): opens the window, and
+ * Obsidian's side of the Transparent editor: opens the window, and
  * guarantees that its Board is live in only one place.
  *
  * The window runs a second Obsidian, so Excalidraw's own syncing between views of

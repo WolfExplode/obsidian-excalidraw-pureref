@@ -7,7 +7,7 @@ element fields through `updateScene`. The shared implementation lives in
 `src/excalidraw-element-mutation.ts`; feature planning remains with opacity,
 packing, normalization, crop, and other behavior modules.
 
-Per ADR 0001, use an upstream Excalidraw gesture when it already owns the
+Use an upstream Excalidraw gesture when it already owns the
 operation's semantics. G/R/S therefore remain native pointer transforms. The
 mutation module exists for operations that have no equivalent gesture; it is
 not a replacement drawing engine or a generic wrapper around every scene write.

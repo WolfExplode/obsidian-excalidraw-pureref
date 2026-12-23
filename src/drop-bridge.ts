@@ -52,7 +52,7 @@ export const desanitizeAttachmentName = (name: string): string =>
  * Takes over a drop only when a filename needs sanitizing or it holds a PureRef
  * file. Everything else is left to Excalidraw's native import.
  */
-export function attachPopoutDropBridge(doc: Document, {
+export function attachDropBridge(doc: Document, {
 	onPureRefDrop,
 }: {
 	/** Return true after opening the choice prompt; link replays the captured drop. */

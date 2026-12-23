@@ -2,7 +2,7 @@
 
 ## Large Boards (current)
 
-Two further patches implement [ADR 0018](../adr/0018-large-boards.md):
+Two further patches keep Boards with thousands of images usable:
 
 - [excalidraw-0.18.140-large-boards.patch](excalidraw-0.18.140-large-boards.patch)
   applies on top of the image-navigation patch below (renderer commit `2b5ce9c1`).
@@ -15,7 +15,7 @@ Build and install as described below. A public Excalidraw update replaces both.
 
 [excalidraw-0.18.140-embed-previews.patch](excalidraw-0.18.140-embed-previews.patch)
 applies on top of the wheel-zoom patch below. It lets the host plugin draw embeds
-that are tiny on screen on the canvas; see [ADR 0018](../adr/0018-large-boards.md).
+that are tiny on screen on the canvas.
 Its tests are `embedPreviews.test.ts` and `staticSceneRegions.test.ts` in
 `packages/excalidraw/tests`. Without it, every embed stays live.
 It also skips link icons smaller than a pixel, which threw an error for every linked
@@ -100,8 +100,7 @@ pixel preparation. The installed pre-cleanup renderer backup is under
 `C:/Users/WXP/.codex/tmp/board-profile/excalidraw-before-image-navigation-20261010/`.
 
 This commits a supported paired local implementation, not a published package
-handoff. See [ADR 0017](../adr/0017-smooth-image-navigation.md) for the budgets,
-JPEG scope, native fallbacks and measured evidence. Before broader distribution,
+handoff. Before broader distribution,
 check cold startup, image replacement and transforms, PNG export, Board switches,
 disable/re-enable, closing during decode and editable Popout teardown. Mixed-DPI
 Popouts need separate validation. The most likely regression is soft detail
