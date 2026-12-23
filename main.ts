@@ -17,6 +17,7 @@ import { attachEmbedPreviews } from "src/embed-previews";
 import { attachGifFreeze } from "src/gif-freeze";
 import { attachSelectionStatus } from "src/selection-status";
 import { attachBoardSearch } from "src/board-search";
+import { attachBoardLayer } from "src/board-layer";
 import { attachImageNavigation } from "src/image-navigation";
 import { ImageNavigationSettings } from "src/image-navigation-settings";
 import { attachFrontOfEmbedRendering } from "src/front-of-embed-view";
@@ -51,6 +52,7 @@ export default class ExcalidrawPureRefPlugin extends Plugin {
 	private transparentEditorPage: TransparentEditorPage | null = null;
 	private diagnosticEvents: Array<{ timestamp: number; type: string; data: unknown }> = [];
 	imageNavigationDiagnostics: () => unknown = () => ({ enabled: false, status: "inactive" });
+	boardLayerDiagnostics: () => unknown = () => [];
 
 	recordDiagnostic(type: string, data: unknown = {}): void {
 		this.diagnosticEvents.push({ timestamp: Date.now(), type, data });
@@ -63,6 +65,7 @@ export default class ExcalidrawPureRefPlugin extends Plugin {
 			loaded: true,
 			transparentEditor: this.transparentEditor?.getOpenFilePath() ?? null,
 			imageNavigation: this.imageNavigationDiagnostics(),
+			boardLayer: this.boardLayerDiagnostics(),
 			events: this.diagnosticEvents.slice(),
 		};
 	}
@@ -102,6 +105,8 @@ export default class ExcalidrawPureRefPlugin extends Plugin {
 		// Refit freshly-inserted local media (videos/animated images) to their true
 		// aspect ratio across every Excalidraw view — main window and popouts. Hooks
 		// each view's scene changes, so it needs no drop listener.
+		// Before everything that asks for a Board's layer.
+		this.register(attachBoardLayer(this));
 		this.register(attachVideoAspectCorrector(this));
 		this.register(attachUnsupportedEmbedGuard(this.app));
 		// Keep a multi-file import compact, like PureRef. The observer only packs

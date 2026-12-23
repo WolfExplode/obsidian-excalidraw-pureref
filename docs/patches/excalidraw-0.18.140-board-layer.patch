@@ -1,0 +1,583 @@
+diff --git a/packages/excalidraw/components/App.tsx b/packages/excalidraw/components/App.tsx
+index 193d13e..29a653e 100644
+--- a/packages/excalidraw/components/App.tsx
++++ b/packages/excalidraw/components/App.tsx
+@@ -797,6 +797,9 @@ class App extends React.Component<AppProps, AppState> {
+       }
+     }
+     markStaticSceneImages(this.canvas, ids);
++    if (this.boardLayer) {
++      markStaticSceneImages(this.boardLayer.below, ids);
++    }
+     this.imageNonce++;
+     this.forceUpdate();
+   };
+@@ -806,6 +809,16 @@ class App extends React.Component<AppProps, AppState> {
+     | import("../renderer/embedPreviews").EmbedPreviewProvider
+     | null = null;
+   private embedPreviews = NO_EMBED_PREVIEWS;
++  private boardLayer: import("../renderer/boardLayer").BoardLayer | null = null;
++  /** zsviczian -- Lets the host draw images and embed stills below the canvas. */
++  public setBoardLayer = (layer: typeof this.boardLayer) => {
++    if (this.unmounted) {
++      return;
++    }
++    this.boardLayer = layer;
++    this.imageNonce++;
++    this.forceUpdate();
++  };
+   /** zsviczian -- Lets the host stand in for embeds that are tiny on screen. */
+   public setEmbedPreviewProvider = (
+     provider: typeof this.embedPreviewProvider,
+@@ -1056,6 +1069,7 @@ class App extends React.Component<AppProps, AppState> {
+       refreshImageRenderSources: this.refreshImageRenderSources, // zsviczian -- worker completion
+       setEmbedPreviewProvider: this.setEmbedPreviewProvider, // zsviczian -- tiny embeds
+       refreshEmbedPreviews: this.refreshEmbedPreviews, // zsviczian
++      setBoardLayer: this.setBoardLayer, // zsviczian -- host drawing on the GPU
+       getImageRenderCacheStats: this.getImageRenderCacheStats, // zsviczian -- cache diagnostics
+       getSceneElements: this.getSceneElements,
+       getAppState: () => this.state,
+@@ -3051,6 +3065,7 @@ class App extends React.Component<AppProps, AppState> {
+                               imageRenderSourceProvider:
+                                 this.imageRenderSourceProvider, // zsviczian -- display readiness
+                               embedPreviews: this.embedPreviews, // zsviczian -- tiny embeds
++                              boardLayer: this.boardLayer, // zsviczian
+                               isExporting: false,
+                               renderGrid: isGridModeEnabled(this),
+                               renderLinks: this.isLinksEnabled(),
+@@ -4378,6 +4393,7 @@ class App extends React.Component<AppProps, AppState> {
+     this.elementRenderOffsets = new Map();
+     clearImageZoomCache(this.imageCache); // zsviczian -- deterministic image tier teardown
+     this.imageRenderSourceProvider = null; // zsviczian -- release host callback
++    this.boardLayer = null; // zsviczian
+ 
+     (this.ownerWindow as any).launchQueue?.setConsumer(() => {});
+ 
+diff --git a/packages/excalidraw/renderer/boardLayer.ts b/packages/excalidraw/renderer/boardLayer.ts
+new file mode 100644
+index 0000000..d816bfe
+--- /dev/null
++++ b/packages/excalidraw/renderer/boardLayer.ts
+@@ -0,0 +1,43 @@
++/**
++ * zsviczian -- Lets the host draw images and embed stills on the GPU, below the canvas.
++ * Author: WolfExplode. The host is called during the canvas's own draw, so both always
++ * show the same camera. What it draws is left out here, and the canvas turns
++ * transparent. Background and grid move to a canvas of their own below the layer.
++ */
++import type {
++  NonDeletedExcalidrawElement,
++  NonDeletedSceneElementsMap,
++} from "@excalidraw/element/types";
++
++import type { StaticCanvasAppState } from "../types";
++import type { EmbedPreviews } from "./embedPreviews";
++
++export interface BoardLayerFrame {
++  canvas: HTMLCanvasElement;
++  scale: number;
++  appState: StaticCanvasAppState;
++  /** every element, in drawing order */
++  elements: NonDeletedSceneElementsMap;
++  nonce: string;
++  embedPreviews?: EmbedPreviews;
++  /** drawn by the canvas for now, e.g. because they are being erased */
++  excluded: ReadonlySet<string>;
++  /** null for what is drawn with something else, like a label, or not on a canvas */
++  bounds(
++    element: NonDeletedExcalidrawElement,
++  ): readonly [x1: number, y1: number, x2: number, y2: number] | null;
++}
++
++export interface BoardLayer {
++  /** where background and grid go */
++  backdrop: HTMLCanvasElement;
++  /** just under the layer, for elements that belong there */
++  below: HTMLCanvasElement;
++  /** Returns whether the layer's pixels changed other than by moving, or null if it cannot draw. */
++  render(frame: BoardLayerFrame): boolean | null;
++  owns(element: NonDeletedExcalidrawElement): boolean;
++  /** Not the layer's, but what the layer draws covers it. */
++  isBelow(element: NonDeletedExcalidrawElement): boolean;
++  /** The layer's, but over something on the canvas, which needs an opening there. */
++  isCut(element: NonDeletedExcalidrawElement): boolean;
++}
+diff --git a/packages/excalidraw/renderer/staticScene.ts b/packages/excalidraw/renderer/staticScene.ts
+index d84d7d7..ef7b965 100644
+--- a/packages/excalidraw/renderer/staticScene.ts
++++ b/packages/excalidraw/renderer/staticScene.ts
+@@ -10,7 +10,9 @@ import { createPlaceholderEmbeddableLabel } from "@excalidraw/element";
+ import { getBoundTextElement } from "@excalidraw/element";
+ import {
+   isEmbeddableElement,
++  isFrameLikeElement,
+   isIframeLikeElement,
++  isImageElement,
+   isTextElement,
+ } from "@excalidraw/element";
+ import {
+@@ -25,7 +27,11 @@ import {
+   renderElement,
+ } from "@excalidraw/element";
+ 
+-import { getElementAbsoluteCoords } from "@excalidraw/element";
++import {
++  getCornerRadius,
++  getElementAbsoluteCoords,
++  getElementBounds,
++} from "@excalidraw/element";
+ 
+ import type { ElementRenderState } from "@excalidraw/element";
+ 
+@@ -56,6 +62,7 @@ import {
+ import { drawEmbedPreview } from "./embedPreviews"; // zsviczian -- tiny embeds
+ import {
+   beginStaticSceneRegion,
++  invalidateStaticScene,
+   updateStaticSceneRegion,
+ } from "./staticSceneRegions"; // zsviczian -- partial redraws on dense Boards
+ 
+@@ -316,7 +323,230 @@ const renderLinkIcon = (
+     context.restore();
+   }
+ };
+-const _renderStaticScene = ({
++/** zsviczian -- what each backdrop shows, since most frames leave it as it is */
++const backdrops = new WeakMap<HTMLCanvasElement, string>();
++
++/** zsviczian -- what an element covers on the canvas, with its label and line width */
++const getDrawnBounds = (
++  element: NonDeletedExcalidrawElement,
++  { elementsMap, renderConfig }: StaticSceneRenderConfig,
++) => {
++  if (
++    (isTextElement(element) &&
++      element.containerId &&
++      elementsMap.has(element.containerId)) ||
++    (isIframeLikeElement(element) &&
++      !renderConfig.embedPreviews?.has(element.id))
++  ) {
++    return null;
++  }
++  let [x1, y1, x2, y2] = getElementBounds(element, elementsMap);
++  const text = getBoundTextElement(element, elementsMap);
++  if (text) {
++    const bounds = getElementBounds(text, elementsMap);
++    x1 = Math.min(x1, bounds[0]);
++    y1 = Math.min(y1, bounds[1]);
++    x2 = Math.max(x2, bounds[2]);
++    y2 = Math.max(y2, bounds[3]);
++  }
++  const pad =
++    isImageElement(element) ||
++    isTextElement(element) ||
++    isEmbeddableElement(element) ||
++    isFrameLikeElement(element)
++      ? 0
++      : element.strokeWidth + element.roughness * 2;
++  return [x1 - pad, y1 - pad, x2 + pad, y2 + pad] as const;
++};
++
++/** zsviczian -- lets what the layer shows here through, up to this point in the z-order */
++const cutOut = (
++  { x, y, width, height, angle, roundness, ...rest }: ExcalidrawElement,
++  context: CanvasRenderingContext2D,
++  { scrollX, scrollY }: StaticCanvasAppState,
++) => {
++  context.save();
++  context.globalCompositeOperation = "destination-out";
++  context.globalAlpha = rest.opacity / 100;
++  context.fillStyle = "#000";
++  context.translate(x + width / 2 + scrollX, y + height / 2 + scrollY);
++  context.rotate(angle);
++  context.beginPath();
++  const radius = roundness
++    ? getCornerRadius(Math.min(width, height), {
++        ...rest,
++        roundness,
++      } as ExcalidrawElement)
++    : 0;
++  if (radius && context.roundRect) {
++    context.roundRect(-width / 2, -height / 2, width, height, radius);
++  } else {
++    context.rect(-width / 2, -height / 2, width, height);
++  }
++  context.fill();
++  context.restore();
++};
++
++/**
++ * zsviczian -- Draws the host's layer and the backdrop, and returns the config for what
++ * is left to the canvas. Undefined if there is no layer, or it cannot draw now.
++ */
++const drawBoardLayer = (
++  config: StaticSceneRenderConfig,
++): StaticSceneRenderConfig | undefined => {
++  const { canvas, scale, renderConfig, canvasNonce, visibleElements } = config;
++  const layer = renderConfig.boardLayer;
++  if (!layer || renderConfig.isExporting || canvasNonce === undefined) {
++    return undefined;
++  }
++  const appState = snapScrollToDevicePixels(config.appState, scale);
++  const excluded = new Set<string>(renderConfig.elementsPendingErasure);
++  renderConfig.elementRenderOverrides?.forEach((_, id) => excluded.add(id));
++  const { embedPreviews } = renderConfig;
++  const changed = layer.render({
++    canvas,
++    scale,
++    appState,
++    elements: config.allElementsMap,
++    nonce: canvasNonce,
++    embedPreviews,
++    excluded,
++    bounds: (element) => getDrawnBounds(element, config),
++  });
++  if (changed === null) {
++    return undefined;
++  }
++
++  const { backdrop } = layer;
++  const { zoom, scrollX, scrollY, theme, viewBackgroundColor } = appState;
++  const shown = JSON.stringify([
++    canvas.width,
++    canvas.height,
++    scale,
++    theme,
++    viewBackgroundColor,
++    renderConfig.renderGrid && [
++      zoom.value,
++      scrollX,
++      scrollY,
++      appState.gridSize,
++      appState.gridStep,
++      appState.gridColor,
++      appState.gridDirection,
++    ],
++  ]);
++  if (backdrops.get(backdrop) !== shown) {
++    backdrops.set(backdrop, shown);
++    if (backdrop.width !== canvas.width || backdrop.height !== canvas.height) {
++      backdrop.width = canvas.width;
++      backdrop.height = canvas.height;
++    }
++    const [width, height] = getNormalizedCanvasDimensions(canvas, scale);
++    const context = bootstrapCanvas({
++      canvas: backdrop,
++      scale,
++      normalizedWidth: width,
++      normalizedHeight: height,
++      theme,
++      viewBackgroundColor,
++    });
++    if (renderConfig.renderGrid) {
++      context.scale(zoom.value, zoom.value);
++      strokeGrid(
++        context,
++        appState.gridSize,
++        appState.gridStep,
++        scrollX,
++        scrollY,
++        zoom,
++        renderConfig.theme,
++        width / zoom.value,
++        height / zoom.value,
++        appState.gridColor,
++        appState.gridDirection,
++        scale,
++      );
++    }
++  }
++
++  const transparent: StaticSceneRenderConfig = {
++    ...config,
++    appState: { ...appState, viewBackgroundColor: "transparent" },
++    renderConfig: {
++      ...renderConfig,
++      renderGrid: false,
++      canvasBackgroundColor: "transparent",
++    },
++  };
++  const belowChanged = drawBelowLayer(transparent, layer.below, (element) =>
++    layer.isBelow(element),
++  );
++
++  // for the host's copies of these pixels, as below
++  const counted = canvas as HTMLCanvasElement & {
++    sceneRenderCount?: number;
++    sceneContentCount?: number;
++    sceneCamera?: string;
++    sceneDamage?: readonly DeviceRect[] | null;
++  };
++  counted.sceneRenderCount = (counted.sceneRenderCount ?? 0) + 1;
++  counted.sceneCamera = [
++    Math.round(scrollX * zoom.value * scale),
++    Math.round(scrollY * zoom.value * scale),
++    zoom.value,
++  ].join();
++  if (changed || belowChanged) {
++    counted.sceneContentCount = (counted.sceneContentCount ?? 0) + 1;
++    counted.sceneDamage = null;
++  }
++
++  return {
++    ...transparent,
++    // those with a link still get their icon from the canvas
++    visibleElements: visibleElements.filter((element) =>
++      layer.owns(element)
++        ? layer.isCut(element) || element.link || element.hasTextLink
++        : !layer.isBelow(element),
++    ),
++  };
++};
++
++/** zsviczian -- Returns whether that canvas changed other than by moving. */
++const drawBelowLayer = (
++  config: StaticSceneRenderConfig,
++  below: HTMLCanvasElement & { sceneContentCount?: number },
++  isBelow: (element: NonDeletedExcalidrawElement) => boolean,
++): boolean => {
++  const { canvas, renderConfig } = config;
++  const visibleElements = config.visibleElements.filter(isBelow);
++  const wasHidden = below.style.display === "none";
++  if (!visibleElements.length) {
++    // a hidden canvas costs the browser nothing
++    below.style.display = "none";
++    invalidateStaticScene(below);
++    return !wasHidden;
++  }
++  below.style.display = "";
++  if (below.width !== canvas.width || below.height !== canvas.height) {
++    below.width = canvas.width;
++    below.height = canvas.height;
++    invalidateStaticScene(below);
++  }
++  const count = below.sceneContentCount;
++  drawStaticScene({
++    ...config,
++    canvas: below,
++    visibleElements,
++    renderConfig: { ...renderConfig, pendingFlowchartNodes: null },
++  });
++  return wasHidden || below.sceneContentCount !== count;
++};
++
++const _renderStaticScene = (config: StaticSceneRenderConfig) => {
++  drawStaticScene(drawBoardLayer(config) ?? config);
++};
++
++const drawStaticScene = ({
+   canvas,
+   rc,
+   elementsMap,
+@@ -336,6 +566,13 @@ const _renderStaticScene = ({
+     isExporting,
+     isHighlighterPenDrawing = false,
+   } = renderConfig; //zsviczian
++  const { boardLayer } = renderConfig;
++  // zsviczian -- `transparent` marks a config that went through `drawBoardLayer`
++  const isInLayer = (element: NonDeletedExcalidrawElement) =>
++    !!boardLayer &&
++    renderConfig.canvasBackgroundColor === "transparent" &&
++    !isExporting &&
++    boardLayer.owns(element);
+   // export draws vectors, not cached bitmaps — nothing to keep on the grid
+   const appState = isExporting
+     ? unsnappedAppState
+@@ -531,19 +768,24 @@ const _renderStaticScene = ({
+ 
+         const renderState = getRenderState(element);
+         clipElementToFrame(element, renderState);
+-        renderElement(
+-          element,
+-          elementsMap,
+-          allElementsMap,
+-          rc,
+-          context,
+-          renderConfig,
+-          appState,
+-          renderState,
+-        );
++        const inLayer = isInLayer(element); // zsviczian
++        if (!inLayer) {
++          renderElement(
++            element,
++            elementsMap,
++            allElementsMap,
++            rc,
++            context,
++            renderConfig,
++            appState,
++            renderState,
++          );
++        } else if (boardLayer!.isCut(element)) {
++          cutOut(element, context, appState);
++        }
+ 
+         const preview = renderConfig.embedPreviews?.get(element.id); // zsviczian
+-        if (preview) {
++        if (preview && !inLayer) {
+           drawEmbedPreview(element, preview, context, appState, renderState);
+         }
+ 
+diff --git a/packages/excalidraw/renderer/staticSceneRegions.ts b/packages/excalidraw/renderer/staticSceneRegions.ts
+index 6edfbf6..d935251 100644
+--- a/packages/excalidraw/renderer/staticSceneRegions.ts
++++ b/packages/excalidraw/renderer/staticSceneRegions.ts
+@@ -404,8 +404,10 @@ export const updateStaticSceneRegion = (
+   visibleElements.forEach((element, order) => {
+     const cropping = element.id === appState.croppingElementId;
+     const old = reusable ? previous.entries.get(element.id) : undefined;
+-    const image =
+-      isImageElement(element) && element.fileId
++    const { boardLayer } = renderConfig;
++    const image = boardLayer?.owns(element)
++      ? boardLayer.isCut(element)
++      : isImageElement(element) && element.fileId
+         ? renderConfig.imageCache.get(element.fileId)?.image
+         : renderConfig.embedPreviews?.get(element.id);
+     const validated = renderConfig.embedsValidationStatus.get(element.id);
+diff --git a/packages/excalidraw/scene/types.ts b/packages/excalidraw/scene/types.ts
+index ca09eb7..6fdd2e0 100644
+--- a/packages/excalidraw/scene/types.ts
++++ b/packages/excalidraw/scene/types.ts
+@@ -38,6 +38,8 @@ export type StaticCanvasRenderConfig = {
+   preparedImageSource?: ImageBitmap | null;
+   /** zsviczian -- embeds drawn here because their live content is hidden. */
+   embedPreviews?: import("../renderer/embedPreviews").EmbedPreviews;
++  /** zsviczian -- draws images and embed stills instead of the canvas. */
++  boardLayer?: import("../renderer/boardLayer").BoardLayer | null;
+   renderGrid: boolean;
+   /** whether to render link icons on elements with links (never rendered
+    when exporting). @default true */
+diff --git a/packages/excalidraw/tests/boardLayer.test.ts b/packages/excalidraw/tests/boardLayer.test.ts
+new file mode 100644
+index 0000000..afeb712
+--- /dev/null
++++ b/packages/excalidraw/tests/boardLayer.test.ts
+@@ -0,0 +1,113 @@
++import { describe, expect, it, vi } from "vitest";
++
++import { newElement } from "@excalidraw/element";
++
++import { renderStaticScene } from "../renderer/staticScene";
++
++import type { BoardLayer, BoardLayerFrame } from "../renderer/boardLayer";
++import type { StaticSceneRenderConfig } from "../scene/types";
++
++const canvas = () =>
++  Object.assign(document.createElement("canvas"), { width: 200, height: 100 });
++
++const setup = (sides: Partial<Record<"owned" | "below" | "cut", string[]>>) => {
++  const make = (id: string) => ({
++    ...newElement({ type: "rectangle", x: 10, y: 10, width: 50, height: 50 }),
++    id,
++  });
++  const elements = ["low", "picture", "high"].map(make);
++  const map = new Map(elements.map((element) => [element.id, element]));
++  const frames: BoardLayerFrame[] = [];
++  const layer: BoardLayer = {
++    backdrop: canvas(),
++    below: canvas(),
++    render: (frame) => {
++      frames.push(frame);
++      return true;
++    },
++    owns: ({ id }) => !!sides.owned?.includes(id),
++    isBelow: ({ id }) => !!sides.below?.includes(id),
++    isCut: ({ id }) => !!sides.cut?.includes(id),
++  };
++  const main = canvas();
++  const operations: string[] = [];
++  const context = main.getContext("2d")!;
++  vi.spyOn(context, "fill").mockImplementation(() => {
++    operations.push(context.globalCompositeOperation);
++  });
++  const render = (nonce = "1") =>
++    renderStaticScene({
++      canvas: main,
++      rc: {},
++      scale: 1,
++      elementsMap: map,
++      allElementsMap: map,
++      visibleElements: elements,
++      canvasNonce: nonce,
++      appState: {
++        zoom: { value: 1 },
++        scrollX: 0,
++        scrollY: 0,
++        width: 200,
++        height: 100,
++        selectedElementIds: {},
++        croppingElementId: null,
++        theme: "light",
++        viewBackgroundColor: "#ffffff",
++        frameRendering: { enabled: true, clip: true },
++      },
++      renderConfig: {
++        isExporting: false,
++        renderGrid: false,
++        renderLinks: false,
++        elementsPendingErasure: new Set(),
++        pendingFlowchartNodes: null,
++        elementRenderOverrides: new Map(),
++        imageCache: new Map(),
++        embedsValidationStatus: new Map(),
++        theme: "light",
++        boardLayer: layer,
++      },
++    } as unknown as StaticSceneRenderConfig);
++  return { render, layer, main, frames, elements, operations, sides };
++};
++type Counted = HTMLCanvasElement & { sceneContentCount?: number };
++
++describe("board layer", () => {
++  it("draws what a picture covers on the canvas below, and hides it when unused", () => {
++    const { render, layer, main, sides } = setup({
++      owned: ["picture"],
++      below: ["low"],
++    });
++    render();
++    const below = layer.below as Counted;
++    expect(below.style.display).toBe("");
++    expect(below.sceneContentCount).toBe(1);
++
++    sides.below = [];
++    const before = (main as Counted).sceneContentCount!;
++    render("2");
++    expect(below.style.display).toBe("none");
++    expect((main as Counted).sceneContentCount).toBeGreaterThan(before);
++  });
++
++  it("opens the canvas above a picture that covers something on it", () => {
++    const cut = setup({ owned: ["picture"], cut: ["picture"] });
++    cut.render();
++    expect(cut.operations).toContain("destination-out");
++
++    const plain = setup({ owned: ["picture"] });
++    plain.render();
++    expect(plain.operations).not.toContain("destination-out");
++  });
++
++  it("reports bounds that include the line width", () => {
++    const { render, frames, elements } = setup({});
++    render();
++    const [x1, y1, x2, y2] = frames[0].bounds(elements[0] as any)!;
++    expect(x1).toBeLessThan(10);
++    expect(y1).toBeLessThan(10);
++    expect(x2).toBeGreaterThan(60);
++    expect(y2).toBeGreaterThan(60);
++  });
++});
+diff --git a/packages/excalidraw/types.ts b/packages/excalidraw/types.ts
+index 907d3eb..737499a 100644
+--- a/packages/excalidraw/types.ts
++++ b/packages/excalidraw/types.ts
+@@ -1467,6 +1467,8 @@ export interface ExcalidrawImperativeAPI {
+   /** zsviczian -- Per-editor stand-ins for embeds that are tiny on screen. */
+   setEmbedPreviewProvider: InstanceType<typeof App>["setEmbedPreviewProvider"];
+   refreshEmbedPreviews: InstanceType<typeof App>["refreshEmbedPreviews"];
++  /** zsviczian -- Per-editor host layer below the canvas; null draws natively. */
++  setBoardLayer: InstanceType<typeof App>["setBoardLayer"];
+   /** zsviczian -- Per-editor retained canvas counters; does not mutate rendering. */
+   getImageRenderCacheStats: InstanceType<
+     typeof App

@@ -37,6 +37,10 @@ _Avoid_: Image save (omits the registries and Board commit), canvas mutation
 The host plugin's behavior of making a non-embeddable element (an image, a drawn shape, text) visually appear in front of an embeddable element it overlaps, driven by the same scene z-order that Bring to Front/Send to Back already control. Works around Excalidraw rendering embeddables above everything else regardless of z-order.
 _Avoid_: Overlay (too generic), always-on-top layer
 
+**Board layer**:
+The GPU-drawn images and embed stills of one Board, shown below the Excalidraw canvas and moving with it. Optional per Board; Excalidraw still owns the elements and all editing.
+_Avoid_: Overlay, WebGL canvas
+
 **Transparent editor**:
 The always-on-top, transparent, frameless window that presents exactly one editable Board. It runs a second Obsidian page. While a Board is there, it is not live in any tab.
 _Avoid_: Popout, overlay, PureRef mode

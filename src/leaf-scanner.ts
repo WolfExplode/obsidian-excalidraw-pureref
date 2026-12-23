@@ -93,6 +93,11 @@ export interface LeafScannerHandle<TState> {
 
 export interface LeafScannerOptions<TState> {
 	/**
+	 * Attach before the saved scene has loaded, for what decides how that scene is
+	 * first drawn. Not for telling new media from media that was already there.
+	 */
+	whileLoading?: boolean;
+	/**
 	 * Build this leaf's state once its API is mounted and its saved scene has
 	 * loaded. Return null to report "not ready yet" and be retried.
 	 */
@@ -216,7 +221,7 @@ export function attachPerLeafScanner<TState>(
 		const api = getLeafScannerApi(leaf);
 		if (!api) return false; // an Excalidraw view whose API hasn't mounted yet
 		// Wait for the persisted elements to land before seeding "already seen".
-		if (isLeafStillLoading(leaf)) return false;
+		if (!options.whileLoading && isLeafStillLoading(leaf)) return false;
 
 		let state: TState | null;
 		try {

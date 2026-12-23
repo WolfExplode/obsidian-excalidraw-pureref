@@ -234,3 +234,9 @@ body.epr-chrome-hidden .view-content {
 .excalidraw .excalidraw__embeddable-container:has(iframe, webview) {
 	display: block !important;
 }
+
+/* The Board layer's two canvases, below Excalidraw's own (src/board-layer.ts). */
+.excalidraw canvas.epr-board-layer {
+	position: absolute;
+	pointer-events: none;
+}

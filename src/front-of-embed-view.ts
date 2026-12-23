@@ -1,3 +1,4 @@
+import { getBoardLayer } from "./board-layer";
 import type { WorkspaceLeaf } from "obsidian";
 import type ExcalidrawPureRefPlugin from "../main";
 import {
@@ -245,6 +246,8 @@ function paint(leaf: WorkspaceLeaf, state: FrontOfEmbedState): void {
 		return;
 	}
 
+	/** Together the Board as shown, each as large as Excalidraw's canvas. */
+	const canvases = [...getBoardLayer(api)?.canvases ?? [], staticCanvas];
 	// Matched to the source bitmap rather than recomputed from clientWidth * dpr:
 	// the two disagree by a pixel at fractional device ratios (818 * 1.25 rounds to
 	// 1023 where Excalidraw's canvas is 1022), and that pixel became a stretch
@@ -366,7 +369,7 @@ function paint(leaf: WorkspaceLeaf, state: FrontOfEmbedState): void {
 			const width = (maxX - minX) * scale, height = (maxY - minY) * scale;
 			if (x >= canvas.width || y >= canvas.height || x + width <= 0 || y + height <= 0) continue;
 			ctx.clearRect(x, y, width, height); // Pieces can overlap; copy each once.
-			ctx.drawImage(staticCanvas, x, y, width, height, x, y, width, height);
+			for (const source of canvases) ctx.drawImage(source, x, y, width, height, x, y, width, height);
 		}
 		ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
 	}
@@ -390,28 +393,26 @@ function paint(leaf: WorkspaceLeaf, state: FrontOfEmbedState): void {
 	}
 	ctx.clip();
 
-	// Pass 1: the blitted candidates (images), as a stencil. An image's stencil is
-	// its whole box -- exactly its extent, so the copy that fills it carries no
-	// scene background across with it.
+	// Pass 1: the blitted candidates (images), copied through their outlines. An
+	// image's outline is its whole box -- exactly its extent, so the copy carries no
+	// scene background across with it. A clip rather than a stencil, because with the
+	// Board layer the pixels come from several canvases.
 	if (blitted.length > 0) {
-		ctx.fillStyle = "#000";
+		ctx.save();
+		ctx.beginPath();
 		for (const { element, placement } of blitted) {
 			ctx.save();
 			placeElement(element, placement);
-			ctx.fillRect(0, 0, element.width, element.height);
+			ctx.rect(0, 0, element.width, element.height);
 			ctx.restore();
 		}
-		// That stencil is now filled with Excalidraw's own rendered pixels.
-		ctx.globalCompositeOperation = "source-in";
+		ctx.clip();
 		ctx.setTransform(1, 0, 0, 1, 0, 0);
-		ctx.drawImage(staticCanvas, 0, 0);
-		ctx.globalCompositeOperation = "source-over";
-		ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+		for (const source of canvases) ctx.drawImage(source, 0, 0);
+		ctx.restore();
 	}
 
-	// Pass 2: the drawn candidates, over the top. `source-over` here is what makes
-	// the split safe -- pass 1's `source-in` only ever consumed its own stencil, and
-	// these are added afterwards rather than being caught by it.
+	// Pass 2: the drawn candidates, over the top.
 	//
 	// The theme filter goes on for this pass only: pass 1's pixels came off a canvas
 	// that had already been through it, and filtering them twice would undo it.

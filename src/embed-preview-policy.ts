@@ -2,14 +2,16 @@
 
 /** Longest side on screen, in CSS pixels, up to which an embed is drawn as a still. */
 export const TINY_EMBED_SIDE = 64;
+/** The same on a Board drawn by the Board layer, where moving stills costs nothing. */
+export const LAYER_EMBED_SIDE = 160;
 /** Longest side of a still: sharp at that size on displays scaled up to 200%. */
 export const PREVIEW_SIDE = 128;
 
 export interface Size { width: number; height: number }
 export interface Box extends Size { left: number; top: number }
 
-export function isTinyEmbed({ width, height }: Size, zoom: number): boolean {
-	return Math.max(width, height) * zoom <= TINY_EMBED_SIDE;
+export function isTinyEmbed({ width, height }: Size, zoom: number, side = TINY_EMBED_SIDE): boolean {
+	return Math.max(width, height) * zoom <= side;
 }
 
 /** The still's own size, in the shape of the embed. */

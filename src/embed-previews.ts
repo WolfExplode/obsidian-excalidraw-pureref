@@ -1,9 +1,11 @@
 import type ExcalidrawPureRefPlugin from "../main";
-import { isTinyEmbed, placeMedia, previewSize } from "./embed-preview-policy";
+import { TFile } from "obsidian";
+import { getBoardLayer, onBoardLayerChange } from "./board-layer";
+import { isTinyEmbed, LAYER_EMBED_SIDE, placeMedia, previewSize } from "./embed-preview-policy";
 import { getExcalidrawApi, findEmbed, type ExcalidrawApi, type SceneElement } from "./excalidraw-view";
 import { EmbedStillWorker } from "./embed-still-worker";
 import { idleTask } from "./idle-task";
-import { attachPerLeafScanner } from "./leaf-scanner";
+import { attachPerLeafScanner, onEvent } from "./leaf-scanner";
 import { SceneRevision } from "./scene-revision";
 
 /** Main-thread time spent preparing stills before yielding a frame. */
@@ -13,11 +15,11 @@ const PUBLISH_COUNT = 100;
 
 type Media = HTMLImageElement | HTMLCanvasElement;
 interface PreviewApi extends ExcalidrawApi {
-	setEmbedPreviewProvider?(provider: ((element: SceneElement, zoom: number) => ImageBitmap | undefined) | null): void;
+	setEmbedPreviewProvider?(provider: ((element: SceneElement, zoom: number) => CanvasImageSource | undefined) | null): void;
 	refreshEmbedPreviews?(): void;
 }
 interface Preview { bitmap: ImageBitmap; media: Media; src: string; shape: string }
-interface State { schedule: () => void; stop: () => void }
+interface State { schedule: () => void; filesChanged: () => void; stop: () => void }
 
 const srcOf = (media: Media) => media.tagName === "IMG" ? (media as HTMLImageElement).src : "";
 /** Anything that changes how the media sits in its embed. */
@@ -61,6 +63,7 @@ async function createPreview(win: Window & typeof globalThis, element: SceneElem
  */
 export function attachEmbedPreviews(plugin: ExcalidrawPureRefPlugin): () => void {
 	return attachPerLeafScanner<State>(plugin, {
+		whileLoading: true,
 		setup(leaf) {
 			const api = getExcalidrawApi(leaf) as PreviewApi | null;
 			const root = leaf.view.containerEl.querySelector<HTMLElement>(".excalidraw");
@@ -77,7 +80,35 @@ export function attachEmbedPreviews(plugin: ExcalidrawPureRefPlugin): () => void
 
 			const isCurrent = (preview: Preview, element: SceneElement) => preview.media.isConnected &&
 				preview.src === srcOf(preview.media) && preview.shape === shapeOf(element) && !isControlled(preview.media);
+			/** Names the file version and layout an embed shows, by element. */
+			let keys = new Map<string, { version?: number; key: string | undefined }>();
+			const keyOf = (element: SceneElement & { link?: string | null }): string | undefined => {
+				const known = keys.get(element.id);
+				if (known && known.version === element.version) return known.key;
+				const path = /^\[\[([^\]|#]+)/.exec(element.link ?? "")?.[1];
+				const board = (leaf.view as { file?: { path: string } }).file?.path ?? "";
+				const file = path ? plugin.app.metadataCache.getFirstLinkpathDest(path, board) : null;
+				const key = file instanceof TFile ? `${file.path}|${file.stat.mtime}|${file.stat.size}|${shapeOf(element)}` : undefined;
+				keys.set(element.id, { version: element.version, key });
+				return key;
+			};
+			const sideLimit = () => getBoardLayer(api) ? LAYER_EMBED_SIDE : undefined;
+			const layerStill = (element: SceneElement) => {
+				const key = keyOf(element);
+				return key === undefined ? undefined : getBoardLayer(api)?.still(element.id, key);
+			};
+			/** Stills belong to the layer, if there is one, which also has those of embeds not mounted yet. */
+			const giveToLayer = (element: SceneElement, bitmap: ImageBitmap) => {
+				const key = keyOf(element);
+				if (key !== undefined) getBoardLayer(api)?.putStill(element.id, key, bitmap);
+			};
 			const provider = (element: SceneElement, zoom: number) => {
+				if (getBoardLayer(api)) {
+					const media = previews.get(element.id)?.media;
+					if (!isTinyEmbed(element, zoom, LAYER_EMBED_SIDE) || (media?.isConnected && isControlled(media))) return undefined;
+					const still = layerStill(element);
+					if (still) return still;
+				}
 				const preview = isTinyEmbed(element, zoom) ? previews.get(element.id) : undefined;
 				return preview && isCurrent(preview, element) ? preview.bitmap : undefined;
 			};
@@ -85,7 +116,7 @@ export function attachEmbedPreviews(plugin: ExcalidrawPureRefPlugin): () => void
 				const zoom = api.getAppState().zoom.value;
 				for (const element of embeds) {
 					// A rotated embed's layout cannot be read from its box on screen.
-					if (element.angle || !isTinyEmbed(element, zoom)) continue;
+					if (element.angle || !isTinyEmbed(element, zoom, sideLimit()) || layerStill(element)) continue;
 					const preview = previews.get(element.id);
 					if (preview && isCurrent(preview, element)) continue;
 					const media = mediaOf(findEmbed(root, element.id));
@@ -114,6 +145,7 @@ export function attachEmbedPreviews(plugin: ExcalidrawPureRefPlugin): () => void
 						catch (error) { if (disposed) break; plugin.recordDiagnostic("embed-preview-error", { message: String(error) }); }
 						if (bitmap) {
 							previews.set(element.id, { bitmap, media, src, shape });
+							giveToLayer(element, bitmap);
 							if (++unpublished >= PUBLISH_COUNT) publish();
 						} else failed.set(media, attempt);
 						if (win.performance.now() - sliceStart >= SLICE_MS) {
@@ -121,7 +153,7 @@ export function attachEmbedPreviews(plugin: ExcalidrawPureRefPlugin): () => void
 							sliceStart = win.performance.now();
 						}
 					}
-				} finally { working = false; publish(); }
+				} finally { working = false; publish(); getBoardLayer(api)?.stillsSettled(); }
 			};
 			const update = () => {
 				if (disposed) return;
@@ -141,10 +173,20 @@ export function attachEmbedPreviews(plugin: ExcalidrawPureRefPlugin): () => void
 			});
 			observer.observe(root, { childList: true, subtree: true });
 			root.addEventListener("load", schedule, true);
+			const layerChanged = () => {
+				for (const element of embeds) {
+					const preview = previews.get(element.id);
+					if (preview && isCurrent(preview, element) && !layerStill(element)) giveToLayer(element, preview.bitmap);
+				}
+				api.refreshEmbedPreviews?.();
+				schedule();
+			};
+			const disconnectLayer = onBoardLayerChange(api, layerChanged);
 			api.setEmbedPreviewProvider(provider);
 			schedule();
-			return { schedule, stop: () => {
+			return { schedule, filesChanged: () => { keys = new Map(); schedule(); }, stop: () => {
 				disposed = true;
+				disconnectLayer();
 				observer.disconnect();
 				root.removeEventListener("load", schedule, true);
 				updates.cancel();
@@ -154,5 +196,11 @@ export function attachEmbedPreviews(plugin: ExcalidrawPureRefPlugin): () => void
 		},
 		scan: (_leaf, state) => state.schedule(),
 		teardown: (_leaf, state) => state.stop(),
+		extras: scanner => {
+			const { vault } = plugin.app;
+			const changed = () => { for (const [, state] of scanner.entries()) state.filesChanged(); };
+			return [onEvent(vault, () => vault.on("modify", changed)), onEvent(vault, () => vault.on("rename", changed)),
+				onEvent(vault, () => vault.on("delete", changed))];
+		},
 	});
 }

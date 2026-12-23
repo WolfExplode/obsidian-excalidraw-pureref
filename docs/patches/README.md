@@ -55,6 +55,32 @@ applies on top of the zoom-gestures patch above.
 Its tests are `imageSheet.test.ts` in `packages/element/tests`, and `embedPreviews.test.ts`
 and `staticSceneRegions.test.ts` in `packages/excalidraw/tests`.
 
+## Board layer (prototype)
+
+[excalidraw-0.18.140-board-layer.patch](excalidraw-0.18.140-board-layer.patch)
+applies on top of the camera-moves patch above. It adds `setBoardLayer`: the host
+plugin draws images and embed stills on the GPU (`src/board-layer.ts`), below the
+canvas and during the canvas's own draw, so both always show the same camera.
+
+The z-order holds across them (`planOrder` in `src/board-layer-plan.ts`). What
+Excalidraw draws goes above the layer, or on a second canvas below it where a picture
+covers it. If it is over one picture and under another, an opaque upper picture gets an
+opening in Excalidraw's canvas, and a see-through one is drawn by Excalidraw.
+
+It is off by default. **Toggle GPU drawing for this Board (experimental)** switches it
+per Board, on this device. The small pictures are saved in IndexedDB, outside the vault.
+
+Known limits:
+
+- Many see-through images over a shape that is itself over a picture are drawn by
+  Excalidraw, at its usual speed.
+- Embeds up to 160 px on screen are stills, so animated ones stand still.
+- Images sharpen once the camera has stopped.
+- The eyedropper does not see what the layer draws.
+
+Its tests are `boardLayer.test.ts` in `packages/excalidraw/tests`, and the host's
+`tests/board-layer-plan.test.ts`.
+
 ## Wheel zoom minimum
 
 [excalidraw-0.18.140-wheel-zoom-minimum.patch](excalidraw-0.18.140-wheel-zoom-minimum.patch)

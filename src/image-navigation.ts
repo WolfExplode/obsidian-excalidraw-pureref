@@ -2,6 +2,7 @@ import { Notice } from "obsidian";
 import type ExcalidrawPureRefPlugin from "../main";
 import { getExcalidrawApi, type ExcalidrawApi, type ImageSceneElement } from "./excalidraw-view";
 import { attachPerLeafScanner, leafDocument } from "./leaf-scanner";
+import { getBoardLayer, onBoardLayerChange } from "./board-layer";
 import { imageSourceOf, isLodImageVisible, hasImageNavigationSupport, type ImageSource } from "./image-lod-policy";
 import { WorkerImageCache } from "./image-worker-cache";
 import { ImageDecodeWorker } from "./image-decode-worker";
@@ -33,6 +34,7 @@ const DECODER_BACKLOG = 4;
 export function attachImageNavigation(plugin: ExcalidrawPureRefPlugin): () => void {
 	const enabled = () => plugin.imageNavigation.getEnabled();
 	return attachPerLeafScanner(plugin, {
+		whileLoading: true,
 		setup(leaf) {
 			const api = getExcalidrawApi(leaf) as LodApi | null;
 			const win = leafDocument(leaf)?.defaultView;
@@ -54,7 +56,11 @@ export function attachImageNavigation(plugin: ExcalidrawPureRefPlugin): () => vo
 				refreshPending = false;
 				const ids = refreshIds, retired = retiredBitmaps;
 				refreshIds = new Set(); retiredBitmaps = [];
-				if (!disposed && attached) api.refreshImageRenderSources?.(ids);
+				// Drawing the whole Board again is only for what the layer does not draw
+				// itself, and for pixels that Excalidraw may still hold.
+				const layer = getBoardLayer(api);
+				layer?.imagesChanged(ids);
+				if (!disposed && attached && (!layer || retired.length || [...ids].some(id => !layer.drawsFile(id)))) api.refreshImageRenderSources?.(ids);
 				for (const bitmap of retired) bitmap.close();
 			};
 			let boardPath = (leaf.view as { file?: { path: string } }).file?.path;
@@ -123,17 +129,30 @@ export function attachImageNavigation(plugin: ExcalidrawPureRefPlugin): () => vo
 						const source = fileId ? imageSourceOf(files?.[fileId]) : undefined;
 						if (fileId && source) sources.set(fileId, source);
 					}
-					cache.setBoard(sources, new Set(images.map(image => image.fileId)).size);
+					cache.setBoard(sources, new Set(images.map(image => image.fileId)).size,
+						(id, source, size) => !!getBoardLayer(api)?.hasTile(id, source, size));
 				}
 				if (!attached) { attached = true; declined = false; api.setImageRenderSourceProvider?.(provider); }
 			};
+			const connectLayer = () => {
+				getBoardLayer(api)?.connectImages({
+					preview: id => cache.preview(id),
+					detail: (id, source, natural, width, height) => cache.get(id, source, natural.width, natural.height, width, height, 1),
+					settled: () => attached && cache.previewsSettled(),
+				});
+				// What the layer has saved decides which previews are still needed.
+				scannedFiles = null;
+				scan();
+			};
+			const disconnectLayer = onBoardLayerChange(api, connectLayer);
 			const state = { scan, stop: () => {
 				disposed = true;
+				disconnectLayer();
 				if (attached) api.setImageRenderSourceProvider?.(null);
 				attached = false; cache.dispose(); stopWorkers();
 				if (refreshPending) refresh();
 			}, stats: () => ({ supported, attached, worker: workers.length > 0, ...cache.stats() }) };
-			scan(); return state;
+			connectLayer(); return state;
 		},
 		scan: (_leaf, state) => state.scan(),
 		teardown: (_leaf, state) => state.stop(),

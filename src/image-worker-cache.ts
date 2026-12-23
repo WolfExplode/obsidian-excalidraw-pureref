@@ -55,7 +55,9 @@ export class WorkerImageCache<T extends ProxyBitmap> {
 	 * `expected` counts images still loading too: growing past the allowance later
 	 * would mean preparing every preview again at a smaller size.
 	 */
-	setBoard(sources: ReadonlyMap<string, ImageSource>, expected = 0): void {
+	setBoard(sources: ReadonlyMap<string, ImageSource>, expected = 0,
+		/** Whether something else already shows this preview at this size. */
+		isCovered?: (fileId: string, source: ImageSource, size: number) => boolean): void {
 		const board = new Map([...sources].filter(([, source]) => isProxySource(source)));
 		const size = Math.min(128, Math.max(1, 2 ** Math.floor(Math.log2(Math.sqrt(this.previewBudget / (4 * Math.max(1, board.size, expected)))))));
 		if (size < this.previewSize) { this.clear(); this.previewSize = size; }
@@ -64,7 +66,7 @@ export class WorkerImageCache<T extends ProxyBitmap> {
 		}
 		for (const [id, source] of board) {
 			if (this.sources.get(id) !== source) this.replaceSource(id, source);
-			this.enqueuePreview(id, source);
+			if (!isCovered?.(id, source, this.previewSize)) this.enqueuePreview(id, source);
 		}
 		this.pump();
 	}
@@ -99,7 +101,9 @@ export class WorkerImageCache<T extends ProxyBitmap> {
 
 	/** null is a loading preview; undefined is an explicit unsupported/failed native fallback. */
 	get(fileId: string, source: ImageSource, naturalWidth: number, naturalHeight: number,
-		pixelWidth: number, pixelHeight: number): T | null | undefined {
+		pixelWidth: number, pixelHeight: number,
+		/** How far a preview may be stretched. */
+		stretch = this.previewSize < SMALL_TIER ? PREVIEW_STRETCH : 1): T | null | undefined {
 		if (this.disposed || !isProxySource(source) || !(naturalWidth > 0 && naturalHeight > 0)) return undefined;
 		const needed = Math.max(pixelWidth, pixelHeight);
 		const tier = [128, 320, 768, 1600, 3200, 6400].find(size => size >= needed);
@@ -114,7 +118,6 @@ export class WorkerImageCache<T extends ProxyBitmap> {
 		}
 		// Runs per image per frame: the smallest adequate tier, else the sharpest one.
 		const enough = Math.min(needed, Math.max(naturalWidth, naturalHeight));
-		const stretch = this.previewSize < SMALL_TIER ? PREVIEW_STRETCH : 1;
 		let adequate: Entry<T> | undefined;
 		let sharpest: Entry<T> | undefined;
 		for (const entry of this.byFile.get(fileId)?.values() ?? []) {
@@ -150,6 +153,14 @@ export class WorkerImageCache<T extends ProxyBitmap> {
 		let sharpest: Entry<T> | undefined;
 		for (const entry of this.byFile.get(fileId)?.values() ?? []) if (!sharpest || entry.bitmap.width > sharpest.bitmap.width) sharpest = entry;
 		return sharpest?.bitmap;
+	}
+
+	preview(fileId: string): T | undefined { return this.byFile.get(fileId)?.get(0)?.bitmap; }
+	/** Whether every preview asked for has been made. */
+	previewsSettled(): boolean {
+		for (const { tier } of this.queue.values()) if (tier === 0) return false;
+		for (const { tier } of this.active.keys()) if (tier === 0) return false;
+		return true;
 	}
 
 	/** Cull detail work; Board previews remain queued even when off screen. */
