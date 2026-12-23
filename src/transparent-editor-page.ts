@@ -5,13 +5,9 @@ import { adjustWindowOpacityById } from "./electron";
 import { disableAutomaticFit } from "./excalidraw-settings";
 import {
 	adjustSelectedElementsOpacity,
-	applySceneView,
-	applyViewport,
-	enableOverlapSelection,
-	enableZenMode,
+	applyTransparentEditorState,
 	EXCALIDRAW_VIEW_TYPE,
 	hasLoadingOverlay,
-	hideGridInThisView,
 	isCanvasReady,
 	isExcalidrawPluginAvailable,
 	readViewport,
@@ -144,11 +140,7 @@ export class TransparentEditorPage {
 			if (this.unloaded) return;
 			await new Promise(requestAnimationFrame);
 		}
-		enableZenMode(leaf);
-		enableOverlapSelection(leaf);
-		hideGridInThisView(leaf);
-		if (sceneView) applySceneView(leaf, sceneView);
-		else if (viewport) applyViewport(leaf, viewport);
+		applyTransparentEditorState(leaf, sceneView, viewport);
 
 		document.documentElement.setAttribute("data-epr-ready", "");
 		this.send({ type: "ready" });

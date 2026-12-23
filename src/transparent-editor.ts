@@ -152,6 +152,9 @@ export class TransparentEditorHost {
 		// One left by an earlier load of this page or plugin runs an unknown build.
 		this.helper.dropStandby(this.openerId);
 		plugin.register(plugin.transparentEditorStandby.onChange(() => this.scheduleStandbyUpdate()));
+		plugin.registerDomEvent(document, "visibilitychange", () => {
+			if (document.hidden && this.idleCallback) this.runStandbyUpdate();
+		});
 		plugin.register(() => {
 			this.unloaded = true;
 			window.cancelIdleCallback(this.idleCallback);
@@ -254,14 +257,21 @@ export class TransparentEditorHost {
 		};
 	}
 
-	/** Starting a second Obsidian must not compete with a Board that is still opening here. */
+	/**
+	 * Starting a second Obsidian must not compete with a Board that is still opening
+	 * here. A hidden window is never reported idle, but nobody waits for it either.
+	 */
 	private scheduleStandbyUpdate(): void {
 		if (this.unloaded || this.idleCallback) return;
-		this.idleCallback = window.requestIdleCallback(() => {
-			this.idleCallback = 0;
-			this.updateStandby().catch((error) => {
-				console.error("[Excalidraw PureRef] could not prepare the Transparent editor.", error);
-			});
+		if (document.hidden) this.runStandbyUpdate();
+		else this.idleCallback = window.requestIdleCallback(() => this.runStandbyUpdate());
+	}
+
+	private runStandbyUpdate(): void {
+		window.cancelIdleCallback(this.idleCallback);
+		this.idleCallback = 0;
+		this.updateStandby().catch((error) => {
+			console.error("[Excalidraw PureRef] could not prepare the Transparent editor.", error);
 		});
 	}
 

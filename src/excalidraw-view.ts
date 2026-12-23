@@ -247,69 +247,38 @@ export function readViewport(leaf: WorkspaceLeaf | null): ExcalidrawViewport | n
 	return s ? { scrollX: s.scrollX, scrollY: s.scrollY, zoom: s.zoom } : null;
 }
 
-/** Pushes a camera (scroll + zoom) onto a leaf's Excalidraw view. Returns false if unavailable. */
-export function applyViewport(leaf: WorkspaceLeaf | null, vp: ExcalidrawViewport): boolean {
-	const api = getExcalidrawApi(leaf);
-	if (!api) return false;
-	try {
-		return updateExcalidrawScene(leaf, {
-			...api.getAppState(),
-			scrollX: vp.scrollX,
-			scrollY: vp.scrollY,
-			zoom: { value: vp.zoom },
-		});
-	} catch {
-		return false;
-	}
-}
-
-/** Enables Excalidraw's own Zen Mode for a view once its API is live. */
-export function enableZenMode(leaf: WorkspaceLeaf | null): boolean {
-	const api = getExcalidrawApi(leaf);
-	if (!api) return false;
-	try {
-		if (api.getAppState().zenModeEnabled === true) return true;
-		return updateExcalidrawScene(leaf, { zenModeEnabled: true });
-	} catch {
-		return false;
-	}
-}
-
 /**
- * Switches a view's box-selection to "overlap" (select anything the drag
- * rectangle touches) instead of Excalidraw's default "contain" (must fully
- * enclose) — the PureRef-style behavior. `boxSelectionMode` is a live appState
- * field in current Excalidraw (packages/element/src/selection.ts reads it, the
- * "Select on: Wrap/Overlap" menu flips it); on an older bundled Excalidraw that
- * lacks it, updateScene simply ignores the unknown key, so this degrades to a
- * no-op rather than breaking. Idempotent, mirrors enableZenMode.
+ * Prepares a loaded Board for the Transparent editor: Zen Mode, no grid, a box
+ * selection that takes whatever it touches (Excalidraw's default must enclose it),
+ * and the camera. One update for all of it, because each one draws the whole Board.
  */
-export function enableOverlapSelection(leaf: WorkspaceLeaf | null): boolean {
-	const api = getExcalidrawApi(leaf);
-	if (!api) return false;
-	try {
-		if (api.getAppState().boxSelectionMode === "overlap") return true;
-		return updateExcalidrawScene(leaf, { boxSelectionMode: "overlap" });
-	} catch {
-		return false;
-	}
+export function applyTransparentEditorState(leaf: WorkspaceLeaf | null, sceneView: SceneView | null,
+	viewport: ExcalidrawViewport | null): void {
+	const size = readContainerSize(leaf);
+	const camera = viewport ?? (sceneView && size ? toViewport(sceneView, size) : null);
+	updateExcalidrawScene(leaf, {
+		zenModeEnabled: true,
+		// Ignored by Excalidraw versions that do not have it.
+		boxSelectionMode: "overlap",
+		...(keepGridSettingOfFile(leaf) ? { gridModeEnabled: false } : {}),
+		...(camera ? { scrollX: camera.scrollX, scrollY: camera.scrollY, zoom: { value: camera.zoom } } : {}),
+	});
 }
 
 /**
- * Turns the grid off in this view only. The grid setting is part of the Board's
+ * Lets the grid be off in this view only. The grid setting is part of the Board's
  * file, so every scene the view hands out for saving keeps the value the file
- * had. Toggling the grid afterwards works, and also stays in this view.
+ * had. Toggling the grid afterwards works, and also stays in this view. Returns
+ * false if that is not possible: a change would then be saved.
  */
-export function hideGridInThisView(leaf: WorkspaceLeaf | null): void {
+function keepGridSettingOfFile(leaf: WorkspaceLeaf | null): boolean {
 	const api = getExcalidrawApi(leaf);
-	if (!api) return;
+	if (!api) return false;
 	const { gridModeEnabled } = api.getAppState();
 	type GetScene = (...args: unknown[]) => { appState?: Record<string, unknown> } | null;
 	const view = leaf!.view as unknown as Record<string, GetScene | undefined>;
 	// Autosave uses the second directly in current versions of the host plugin.
 	const names = ["getScene", "getSceneWithAppState"].filter((name) => typeof view[name] === "function");
-	// Without them the change would be saved, so leave the grid alone.
-	if (names.length === 0) return;
 	for (const name of names) {
 		const original = view[name]!;
 		view[name] = function (this: unknown, ...args: unknown[]) {
@@ -318,7 +287,7 @@ export function hideGridInThisView(leaf: WorkspaceLeaf | null): void {
 			return scene;
 		};
 	}
-	if (gridModeEnabled) updateExcalidrawScene(leaf, { gridModeEnabled: false });
+	return names.length > 0;
 }
 
 /**
@@ -1239,16 +1208,14 @@ export function readSceneView(leaf: WorkspaceLeaf | null): SceneView | null {
 	return state ? toSceneView(state) : null;
 }
 
-/** Applies a SceneView to a leaf, re-centered for its own container size. */
-export function applySceneView(leaf: WorkspaceLeaf | null, view: SceneView): boolean {
-	const size = readContainerSize(leaf);
-	if (!size) return false;
+/** The camera that centers a SceneView in a container of this size. */
+function toViewport(view: SceneView, size: { width: number; height: number }): ExcalidrawViewport {
 	const zoom = view.zoom || 1;
-	return applyViewport(leaf, {
+	return {
 		zoom,
 		scrollX: size.width / (2 * zoom) - view.cx,
 		scrollY: size.height / (2 * zoom) - view.cy,
-	});
+	};
 }
 
 /**

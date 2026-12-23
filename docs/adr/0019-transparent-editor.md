@@ -45,6 +45,8 @@ While a Board is open in a tab, a hidden window without a Board is kept ready, a
 F10 only hands it one. It closes with the last Board tab. The setting **Keep the
 transparent editor ready** turns this off.
 
+- It starts when the normal window is idle, or at once if that window is hidden:
+  Chromium never reports a hidden window idle.
 - It holds no Board, so none of the three rules above is at stake.
 - It read its settings when it started. Opening compares the files it read
   (`StartupFiles` in `src/transparent-editor.ts`) and starts a fresh window if one
@@ -82,7 +84,9 @@ from F10 to a visible Board, vault of 8,650 files, 2026-12-23, one to three runs
 - Notes embedded in the Board can be edited in both windows. That behaves like any
   file changed by another program.
 - The Board's background color is not painted, and is not changed in the file.
-- A thin border marks the window's edge.
+- A thin border marks the window's edge. At fractional display scaling it sits up to
+  two pixels inside on the right and bottom: the page can be that much larger than the
+  window, and Windows cuts off the rest.
 - The grid starts off. Toggling it in the window is not saved into the Board.
 - Excalidraw's plugin and script update notices show only in the normal window.
 

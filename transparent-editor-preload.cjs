@@ -179,8 +179,13 @@ html, body, ${TRANSPARENT_LAYERS.join(", ")}, .excalidraw {
 /* The window's edge. A light and a dark line, so one of them shows on any desktop. */
 html::after {
 	content: ""; position: fixed; inset: 0; box-sizing: border-box;
-	border: 1px solid #9a9a9a; box-shadow: inset 0 0 0 1px #000a;
+	border: 1px solid #9a9a9a; outline: 1px solid #000a; outline-offset: -2px;
 	z-index: 100001; pointer-events: none;
+}
+/* At fractional display scaling the page can be up to two pixels larger than the
+   window, depending on where the window is, and Windows cuts off the rest. */
+@media not ((resolution: 1dppx) or (resolution: 2dppx) or (resolution: 3dppx)) {
+	html::after { inset: 0 2px 2px 0; }
 }
 html:not([data-epr-ready]) body > :not(#epr-boot) { opacity: 0 !important; }
 html[data-epr-ready] #epr-boot { display: none; }
