@@ -64,10 +64,16 @@ function discard(state: State, id: string): void {
 }
 
 /** Below this share of visible pixels, a still would look like a missing GIF. */
-const EMPTY_COVERAGE = 0.01;
+export const EMPTY_COVERAGE = 0.01;
 const PROBE = 32;
 
-function coverage(probe: CanvasRenderingContext2D, source: CanvasImageSource): number {
+export function createProbe(doc: Document): CanvasRenderingContext2D | null {
+	const canvas = doc.createElement("canvas");
+	canvas.width = canvas.height = PROBE;
+	return canvas.getContext("2d", { willReadFrequently: true });
+}
+
+export function coverage(probe: CanvasRenderingContext2D, source: CanvasImageSource): number {
 	probe.clearRect(0, 0, PROBE, PROBE);
 	probe.drawImage(source, 0, 0, PROBE, PROBE);
 	const { data } = probe.getImageData(0, 0, PROBE, PROBE);
@@ -109,9 +115,7 @@ async function prepareStills(plugin: ExcalidrawPureRefPlugin, leaf: WorkspaceLea
 	if (state.working) return;
 	state.working = true;
 	try {
-		const probeCanvas = state.root.ownerDocument.createElement("canvas");
-		probeCanvas.width = probeCanvas.height = PROBE;
-		const probe = probeCanvas.getContext("2d", { willReadFrequently: true });
+		const probe = createProbe(state.root.ownerDocument);
 		if (!probe) return;
 		let sliceStart = state.win.performance.now();
 		while (!state.disposed) {

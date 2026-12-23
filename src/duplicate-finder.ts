@@ -235,11 +235,13 @@ async function selectMediaWithDuplicates(app: App, leaf: WorkspaceLeaf): Promise
 	});
 }
 
+const findNativeDelete = (menu: Element) => menu.querySelector<HTMLElement>('[data-testid="deleteSelectedElements"]');
+
 /** Route deletion through the target Board's native menu action, preserving bindings and undo. */
-async function deleteDuplicateMedia(app: App, leaf: WorkspaceLeaf, nativeDelete: HTMLElement): Promise<void> {
+async function deleteDuplicateMedia(app: App, leaf: WorkspaceLeaf, menu: Element): Promise<void> {
 	await withBoardActivity(leaf, "Removing duplicate media…", async () => {
 		const api = getExcalidrawApi(leaf);
-		if (!api?.getSceneElements || !nativeDelete.isConnected) return;
+		if (!api?.getSceneElements || !menu.isConnected) return;
 		const guard = selectionGuard(leaf);
 		const { ids: selected, sameBoard } = guard;
 		const mediaKeys = await boardMediaKeys(app, leaf, api.getSceneElements().filter(el => selected[el.id]));
@@ -256,7 +258,10 @@ async function deleteDuplicateMedia(app: App, leaf: WorkspaceLeaf, nativeDelete:
 		const ready = selection();
 		// Never allow native deletion to act on an old or user-changed selection.
 		if (!sameBoard() || ready.length !== ids.length || !ids.every(id => ready.includes(id))) return;
-		if (!nativeDelete.isConnected) {
+		// The new selection re-renders the menu, whose items React keys by index:
+		// an item found earlier may now be detached or be a different action.
+		const nativeDelete = menu.isConnected ? findNativeDelete(menu) : null;
+		if (!nativeDelete) {
 			selectSceneElementIds(leaf, Object.keys(selected).filter(id => selected[id]));
 			new Notice("Duplicate removal cancelled because the Board menu closed. Try again.");
 			return;
@@ -329,8 +334,7 @@ export function attachDuplicateFinder(win: Window, app: App, hotkeys: HotkeyStor
 			if (multipleMedia) void selectMediaWithDuplicates(app, leaf).catch(failed);
 			else search(leaf);
 		});
-		const nativeDelete = menu.querySelector<HTMLElement>('[data-testid="deleteSelectedElements"]');
-		if (multipleMedia && nativeDelete) {
+		if (multipleMedia && findNativeDelete(menu)) {
 			const deleteItem = menu.createEl("li", { cls: "epr-find-duplicates-menu" });
 			const deleteButton = deleteItem.createEl("button", { cls: "context-menu-item dangerous", attr: { type: "button" } });
 			deleteButton.createDiv({ cls: "context-menu-item__label", text: "Delete duplicate media" });
@@ -338,7 +342,7 @@ export function attachDuplicateFinder(win: Window, app: App, hotkeys: HotkeyStor
 			deleteButton.addEventListener("click", click => {
 				click.stopPropagation();
 				menu.parentElement?.setCssStyles({ display: "none" });
-				void deleteDuplicateMedia(app, leaf, nativeDelete).catch(error => {
+				void deleteDuplicateMedia(app, leaf, menu).catch(error => {
 					console.error("[Excalidraw PureRef] duplicate removal failed", error);
 					new Notice("Could not remove duplicate media. Check the Board selection.");
 				});

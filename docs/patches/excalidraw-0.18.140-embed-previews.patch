@@ -1,0 +1,420 @@
+diff --git a/packages/excalidraw/components/App.tsx b/packages/excalidraw/components/App.tsx
+index d7d901f..f8c7b07 100644
+--- a/packages/excalidraw/components/App.tsx
++++ b/packages/excalidraw/components/App.tsx
+@@ -5,6 +5,10 @@ import { flushSync } from "react-dom";
+ import rough from "roughjs/bin/rough";
+ import { nanoid } from "nanoid";
+ import { snapScrollToDevicePixels } from "../renderer/helpers"; // zsviczian
++import {
++  collectEmbedPreviews,
++  NO_EMBED_PREVIEWS,
++} from "../renderer/embedPreviews"; // zsviczian -- tiny embeds
+ import { markStaticSceneImages } from "../renderer/staticSceneRegions"; // zsviczian -- partial redraws
+ import { elementWithCanvasCache } from "@excalidraw/element/renderElement"; // zsviczian -- invalidate display-only image sources
+ import {
+@@ -798,6 +802,41 @@ class App extends React.Component<AppProps, AppState> {
+   };
+   private imageNonce = 0;
+ 
++  private embedPreviewProvider:
++    | import("../renderer/embedPreviews").EmbedPreviewProvider
++    | null = null;
++  private embedPreviews = NO_EMBED_PREVIEWS;
++  /** zsviczian -- Lets the host stand in for embeds that are tiny on screen. */
++  public setEmbedPreviewProvider = (
++    provider: typeof this.embedPreviewProvider,
++  ) => {
++    this.embedPreviewProvider = provider;
++    this.refreshEmbedPreviews();
++  };
++  /** zsviczian -- The provider would answer differently now. */
++  public refreshEmbedPreviews = () => {
++    if (!this.unmounted) {
++      this.forceUpdate();
++    }
++  };
++  /** Once per render: the canvas and the live embeds must agree on who draws what. */
++  private updateEmbedPreviews() {
++    const { activeEmbeddable, selectedElementIds, zoom } = this.state;
++    const selected = Object.keys(selectedElementIds);
++    // the one being used or inspected stays live
++    const single = selected.length === 1 ? selected[0] : null;
++    this.embedPreviews = collectEmbedPreviews(
++      this.embedPreviews,
++      this.scene.getNonDeletedElements(),
++      this.shouldRenderAllEmbeddables ? null : this.embedPreviewProvider,
++      zoom.value,
++      (id) =>
++        id === single ||
++        id === activeEmbeddable?.element?.id ||
++        this.embedsValidationStatus.get(id) !== true,
++    );
++  }
++
+   // zsviczian END
+   private iFrameRefs = new Map<ExcalidrawElement["id"], HTMLIFrameElement>();
+   /**
+@@ -959,6 +998,8 @@ class App extends React.Component<AppProps, AppState> {
+       setElementRenderOverrides: this.setElementRenderOverrides,
+       setImageRenderSourceProvider: this.setImageRenderSourceProvider, // zsviczian -- pending pixels avoid original decode
+       refreshImageRenderSources: this.refreshImageRenderSources, // zsviczian -- worker completion
++      setEmbedPreviewProvider: this.setEmbedPreviewProvider, // zsviczian -- tiny embeds
++      refreshEmbedPreviews: this.refreshEmbedPreviews, // zsviczian
+       getImageRenderCacheStats: this.getImageRenderCacheStats, // zsviczian -- cache diagnostics
+       getSceneElements: this.getSceneElements,
+       getAppState: () => this.state,
+@@ -2035,13 +2076,13 @@ class App extends React.Component<AppProps, AppState> {
+           const renderState = this.getElementRenderState(el);
+ 
+           //zsviczian - shouldRenderAllEmbeddables
+-          const isVisible = this.shouldRenderAllEmbeddables || isElementInViewport(
++          const isVisible = this.shouldRenderAllEmbeddables || (!this.embedPreviews.has(el.id) && isElementInViewport(
+             getRenderElementWithPositionOverride(el, renderState.offset),
+             normalizedWidth,
+             normalizedHeight,
+             this.state,
+             this.scene.getNonDeletedElementsMap(),
+-          );
++          )); // zsviczian -- one with a preview is on the canvas instead
+           const hasBeenInitialized = this.initializedEmbeds.has(el.id);
+ 
+           if (isVisible && !hasBeenInitialized) {
+@@ -2577,6 +2618,7 @@ class App extends React.Component<AppProps, AppState> {
+   };
+ 
+   public render() {
++    this.updateEmbedPreviews(); // zsviczian
+     const selectedElements = this.scene.getSelectedElements(this.state);
+     const { renderTopRightUI, renderTopLeftUI, renderCustomStats } = this.props;
+ 
+@@ -2930,6 +2972,7 @@ class App extends React.Component<AppProps, AppState> {
+                               imageCache: this.imageCache,
+                               imageRenderSourceProvider:
+                                 this.imageRenderSourceProvider, // zsviczian -- display readiness
++                              embedPreviews: this.embedPreviews, // zsviczian -- tiny embeds
+                               isExporting: false,
+                               renderGrid: isGridModeEnabled(this),
+                               renderLinks: this.isLinksEnabled(),
+diff --git a/packages/excalidraw/renderer/embedPreviews.ts b/packages/excalidraw/renderer/embedPreviews.ts
+new file mode 100644
+index 0000000..bc60012
+--- /dev/null
++++ b/packages/excalidraw/renderer/embedPreviews.ts
+@@ -0,0 +1,88 @@
++/**
++ * zsviczian -- Stand-in pixels for embeds that are tiny on screen.
++ * Author: WolfExplode. Every live embed is browser content with layers of its own.
++ * Zoomed out, hundreds of them come into view at a few pixels each, and the browser
++ * can take over half a second to get them ready after each camera move, while the
++ * canvas has already moved on. An embed with a preview is drawn on the canvas with
++ * everything else instead, and its live content is hidden, so all of it moves as one.
++ */
++import { getCornerRadius } from "@excalidraw/element";
++
++import type {
++  ExcalidrawElement,
++  ExcalidrawIframeLikeElement,
++  NonDeletedExcalidrawElement,
++} from "@excalidraw/element/types";
++
++import type { StaticCanvasAppState } from "../types";
++
++/** Pixels that fill the embed's box; undefined keeps the live embed. */
++export type EmbedPreviewProvider = (
++  element: ExcalidrawIframeLikeElement,
++  zoom: number,
++) => CanvasImageSource | undefined;
++
++export type EmbedPreviews = ReadonlyMap<
++  ExcalidrawElement["id"],
++  CanvasImageSource
++>;
++
++export const NO_EMBED_PREVIEWS: EmbedPreviews = new Map();
++
++/** Returns `previous` itself if nothing changed, so that nothing is drawn again. */
++export const collectEmbedPreviews = (
++  previous: EmbedPreviews,
++  elements: readonly NonDeletedExcalidrawElement[],
++  provider: EmbedPreviewProvider | null | undefined,
++  zoom: number,
++  isLive: (id: ExcalidrawElement["id"]) => boolean,
++): EmbedPreviews => {
++  if (!provider) {
++    return NO_EMBED_PREVIEWS;
++  }
++  const next = new Map<ExcalidrawElement["id"], CanvasImageSource>();
++  let same = true;
++  for (const element of elements) {
++    if (element.type !== "embeddable" || isLive(element.id)) {
++      continue;
++    }
++    const preview = provider(element, zoom);
++    if (preview) {
++      next.set(element.id, preview);
++      same &&= previous.get(element.id) === preview;
++    }
++  }
++  return same && next.size === previous.size ? previous : next;
++};
++
++export const drawEmbedPreview = (
++  element: NonDeletedExcalidrawElement,
++  preview: CanvasImageSource,
++  context: CanvasRenderingContext2D,
++  appState: Pick<StaticCanvasAppState, "scrollX" | "scrollY">,
++  { offset, opacity }: { offset: { x: number; y: number }; opacity: number },
++) => {
++  const { width, height } = element;
++  context.save();
++  context.translate(
++    element.x + width / 2 + offset.x + appState.scrollX,
++    element.y + height / 2 + offset.y + appState.scrollY,
++  );
++  context.rotate(element.angle);
++  context.translate(-width / 2, -height / 2);
++  if (element.roundness && context.roundRect) {
++    context.beginPath();
++    context.roundRect(
++      0,
++      0,
++      width,
++      height,
++      getCornerRadius(Math.min(width, height), element),
++    );
++    context.clip();
++  }
++  context.globalAlpha = opacity;
++  context.imageSmoothingEnabled = true;
++  context.drawImage(preview, 0, 0, width, height);
++  context.restore();
++};
+diff --git a/packages/excalidraw/renderer/staticScene.ts b/packages/excalidraw/renderer/staticScene.ts
+index b95596e..9c3ff0a 100644
+--- a/packages/excalidraw/renderer/staticScene.ts
++++ b/packages/excalidraw/renderer/staticScene.ts
+@@ -48,6 +48,7 @@ import {
+   snapScrollToDevicePixels,
+ } from "./helpers";
+ 
++import { drawEmbedPreview } from "./embedPreviews"; // zsviczian -- tiny embeds
+ import {
+   beginStaticSceneRegion,
+   updateStaticSceneRegion,
+@@ -244,6 +245,11 @@ const renderLinkIcon = (
+       element.angle,
+       appState,
+     );
++    // zsviczian -- under a pixel there is nothing to see, and its canvas would be empty,
++    // which made this throw for every linked element in every frame
++    if (width * window.devicePixelRatio * appState.zoom.value < 1) {
++      return;
++    }
+     const centerX = x + width / 2;
+     const centerY = y + height / 2;
+     context.save();
+@@ -493,9 +499,13 @@ const _renderStaticScene = ({
+     }
+   };
+ 
++  // zsviczian -- one with a preview takes its own place in the z-order
++  const isLiveEmbed = (el: NonDeletedExcalidrawElement) =>
++    isIframeLikeElement(el) && !renderConfig.embedPreviews?.has(el.id);
++
+   // Paint visible elements
+   visibleElements
+-    .filter((el) => !isIframeLikeElement(el))
++    .filter((el) => !isLiveEmbed(el))
+     .forEach((element) => {
+       try {
+         if (
+@@ -523,6 +533,11 @@ const _renderStaticScene = ({
+           renderState,
+         );
+ 
++        const preview = renderConfig.embedPreviews?.get(element.id); // zsviczian
++        if (preview) {
++          drawEmbedPreview(element, preview, context, appState, renderState);
++        }
++
+         if (boundTextElement) {
+           renderElement(
+             boundTextElement,
+@@ -554,7 +569,7 @@ const _renderStaticScene = ({
+ 
+   // render embeddables on top
+   visibleElements
+-    .filter((el) => isIframeLikeElement(el))
++    .filter((el) => isLiveEmbed(el))
+     .forEach((element) => {
+       try {
+         const renderState = getRenderState(element);
+diff --git a/packages/excalidraw/renderer/staticSceneRegions.ts b/packages/excalidraw/renderer/staticSceneRegions.ts
+index 4a66138..c466a1e 100644
+--- a/packages/excalidraw/renderer/staticSceneRegions.ts
++++ b/packages/excalidraw/renderer/staticSceneRegions.ts
+@@ -54,6 +54,8 @@ interface Snapshot {
+   settings: readonly unknown[];
+   /** drawn during a zoom gesture, when some elements keep pixels of another zoom */
+   stretchable: boolean;
++  /** which embeds these pixels include */
++  embedPreviews: unknown;
+   entries: Map<string, Entry>;
+ }
+ 
+@@ -244,6 +246,9 @@ const updateZoomGesture = (
+     snapshot.width !== width ||
+     snapshot.height !== height ||
+     snapshot.scale !== scale ||
++    // embeds that just became tiny are missing from the finished pixels, or the
++    // other way round
++    snapshot.embedPreviews !== config.renderConfig.embedPreviews ||
+     !sameSettings(snapshot.settings, getSettings(config)) ||
+     !isSupported(config)
+   ) {
+@@ -348,6 +353,7 @@ export const updateStaticSceneRegion = (
+     nonce: config.canvasNonce,
+     settings: getSettings(config),
+     stretchable: appState.shouldCacheIgnoreZoom,
++    embedPreviews: renderConfig.embedPreviews,
+     entries: new Map(),
+   };
+   snapshots.set(canvas, next);
+@@ -366,7 +372,7 @@ export const updateStaticSceneRegion = (
+     const image =
+       isImageElement(element) && element.fileId
+         ? renderConfig.imageCache.get(element.fileId)?.image
+-        : undefined;
++        : renderConfig.embedPreviews?.get(element.id);
+     const validated = renderConfig.embedsValidationStatus.get(element.id);
+     const linkHidden =
+       !!(element.link || element.hasTextLink) &&
+diff --git a/packages/excalidraw/scene/types.ts b/packages/excalidraw/scene/types.ts
+index ab7b8fc..ca09eb7 100644
+--- a/packages/excalidraw/scene/types.ts
++++ b/packages/excalidraw/scene/types.ts
+@@ -36,6 +36,8 @@ export type StaticCanvasRenderConfig = {
+     | null;
+   /** zsviczian -- resolved once per element draw; null prevents original decoding. */
+   preparedImageSource?: ImageBitmap | null;
++  /** zsviczian -- embeds drawn here because their live content is hidden. */
++  embedPreviews?: import("../renderer/embedPreviews").EmbedPreviews;
+   renderGrid: boolean;
+   /** whether to render link icons on elements with links (never rendered
+    when exporting). @default true */
+diff --git a/packages/excalidraw/tests/embedPreviews.test.ts b/packages/excalidraw/tests/embedPreviews.test.ts
+new file mode 100644
+index 0000000..ccf8b5b
+--- /dev/null
++++ b/packages/excalidraw/tests/embedPreviews.test.ts
+@@ -0,0 +1,53 @@
++import { describe, expect, it, vi } from "vitest";
++
++import { newElement, newEmbeddableElement } from "@excalidraw/element";
++
++import {
++  collectEmbedPreviews,
++  NO_EMBED_PREVIEWS,
++} from "../renderer/embedPreviews";
++
++const embed = () =>
++  newEmbeddableElement({ type: "embeddable", x: 0, y: 0, width: 9, height: 9 });
++const pixels = () => document.createElement("canvas");
++
++describe("embed previews", () => {
++  it("asks only for embeds that are not in use", () => {
++    const [a, b] = [embed(), embed()];
++    const shape = newElement({ type: "rectangle", x: 0, y: 0 });
++    const image = pixels();
++    const provider = vi.fn(() => image);
++    const previews = collectEmbedPreviews(
++      NO_EMBED_PREVIEWS,
++      [a, shape, b],
++      provider,
++      0.1,
++      (id) => id === b.id,
++    );
++    expect([...previews]).toEqual([[a.id, image]]);
++    expect(provider).toHaveBeenCalledTimes(1);
++  });
++
++  it("stays the same object until a preview changes", () => {
++    const elements = [embed(), embed()];
++    const images = new Map(elements.map(({ id }) => [id, pixels()]));
++    const collect = (previous = NO_EMBED_PREVIEWS) =>
++      collectEmbedPreviews(
++        previous,
++        elements,
++        ({ id }) => images.get(id),
++        1,
++        () => false,
++      );
++    const first = collect();
++    expect(collect(first)).toBe(first);
++    images.set(elements[0].id, pixels());
++    const second = collect(first);
++    expect(second).not.toBe(first);
++    images.delete(elements[1].id);
++    expect(collect(second).size).toBe(1);
++    expect(
++      collectEmbedPreviews(second, elements, null, 1, () => false).size,
++    ).toBe(0);
++  });
++});
+diff --git a/packages/excalidraw/tests/staticSceneRegions.test.ts b/packages/excalidraw/tests/staticSceneRegions.test.ts
+index 5091786..68848fe 100644
+--- a/packages/excalidraw/tests/staticSceneRegions.test.ts
++++ b/packages/excalidraw/tests/staticSceneRegions.test.ts
+@@ -151,7 +151,37 @@ describe("partial static scene redraws", () => {
+     expect(render()).toBeNull();
+   });
+ 
++  it("redraws an embed whose preview changed, and nothing else", () => {
++    const embed = newEmbeddableElement({
++      type: "embeddable",
++      x: 100,
++      y: 100,
++      width: 50,
++      height: 50,
++    });
++    const other = box(800, 800);
++    const { render } = scene([embed, other]);
++    const show = (pixels?: object) =>
++      render(
++        {},
++        { config: { embedPreviews: new Map(pixels ? [[embed.id, pixels]] : []) } },
++      );
++    show();
++    expect(show({})!.elements).toEqual([embed]);
++    expect(show()!.elements).toEqual([embed]);
++  });
++
+   describe("zoom gestures", () => {
++    it("draws everything when embeds become previews", () => {
++      const { render } = scene([box(400, 400)]);
++      const embedPreviews = new Map();
++      render({}, { config: { embedPreviews } });
++      expect(render(at(0.9), { config: { embedPreviews } })).not.toBeNull();
++      expect(
++        render(at(0.8), { config: { embedPreviews: new Map() } }),
++      ).toBeNull();
++    });
++
+     const at = (value: number, more = {}) => ({
+       zoom: { value },
+       shouldCacheIgnoreZoom: true,
+diff --git a/packages/excalidraw/types.ts b/packages/excalidraw/types.ts
+index f7bb132..907d3eb 100644
+--- a/packages/excalidraw/types.ts
++++ b/packages/excalidraw/types.ts
+@@ -1464,6 +1464,9 @@ export interface ExcalidrawImperativeAPI {
+   refreshImageRenderSources: InstanceType<
+     typeof App
+   >["refreshImageRenderSources"];
++  /** zsviczian -- Per-editor stand-ins for embeds that are tiny on screen. */
++  setEmbedPreviewProvider: InstanceType<typeof App>["setEmbedPreviewProvider"];
++  refreshEmbedPreviews: InstanceType<typeof App>["refreshEmbedPreviews"];
+   /** zsviczian -- Per-editor retained canvas counters; does not mutate rendering. */
+   getImageRenderCacheStats: InstanceType<
+     typeof App

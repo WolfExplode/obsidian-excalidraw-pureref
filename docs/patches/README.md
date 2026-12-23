@@ -11,6 +11,28 @@ Two further patches implement [ADR 0018](../adr/0018-large-boards.md):
 
 Build and install as described below. A public Excalidraw update replaces both.
 
+## Embed previews
+
+[excalidraw-0.18.140-embed-previews.patch](excalidraw-0.18.140-embed-previews.patch)
+applies on top of the wheel-zoom patch below. It lets the host plugin draw embeds
+that are tiny on screen on the canvas; see [ADR 0018](../adr/0018-large-boards.md).
+Its tests are `embedPreviews.test.ts` and `staticSceneRegions.test.ts` in
+`packages/excalidraw/tests`. Without it, every embed stays live.
+It also skips link icons smaller than a pixel, which threw an error for every linked
+element in every frame below about 7% zoom.
+
+## Wheel zoom minimum
+
+[excalidraw-0.18.140-wheel-zoom-minimum.patch](excalidraw-0.18.140-wheel-zoom-minimum.patch)
+applies on top of the large-boards renderer patch. Without it, wheel zoom stops at
+10% whatever Obsidian Excalidraw's **Minimum zoom** setting says; the toolbar
+buttons already follow the setting. With it, the wheel follows the setting too.
+Below 10%, each wheel step changes the zoom by a quarter instead of a fixed
+5 points. Steps above 10% are unchanged, and a zoom that crosses 10% stops there first.
+
+Its test is `packages/excalidraw/tests/wheelZoomLimits.test.ts`. The upstream
+`wheel.test.tsx` cannot load in this fork, because `createTestHook` is commented out.
+
 The host plugin can run against public Obsidian Excalidraw, but worker-backed
 JPEG navigation requires the narrow renderer changes in
 [excalidraw-0.18.140-image-navigation.patch](excalidraw-0.18.140-image-navigation.patch).

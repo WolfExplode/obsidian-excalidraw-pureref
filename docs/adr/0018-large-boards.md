@@ -83,6 +83,37 @@ each one restyled the whole window. Three rules keep that cheap:
 Look an embed up with `findEmbed`, inside its own editor. Its id repeats when a
 Board is open twice, which used to stop GIFs from being held still there.
 
+### Tiny embeds are drawn on the canvas
+
+Every live embed is page content with browser layers of its own. Zoomed out below
+about 3%, the test Board has some 440 of them in view. After each camera move there the
+browser needed 0.3 to 0.6 s to get them ready; meanwhile the images had moved and
+the embeds had not, and the screen caught up afterwards.
+
+An embed that is at most 64 px on its longest side is therefore drawn as a still on
+Excalidraw's canvas, and its live content is hidden but stays mounted. The host makes
+the stills (`src/embed-previews.ts`) and the renderer patch asks for them
+(`setEmbedPreviewProvider`). The canvas and the live embeds read one list per render,
+so an embed is always shown by exactly one of them.
+
+- Only embeds that are one picture have a still: images, GIFs, and the pictures that
+  Extended File Support draws. Notes, PDFs, web pages, video, 3D models and rotated
+  embeds stay live. So do a single selected embed, an active one, and a GIF under
+  the GIF controls.
+- Animated images do not move while they are this small.
+- A still sits at its embed's place in the z-order, so the front-of-embed overlay,
+  which copies the canvas, stays correct.
+
+Same scripted pan at zoom 0.0178, two runs each, stills against live embeds: median
+frame 17-20 ms instead of 64, p95 129-139 ms instead of 212-218, and live embeds in
+view 7 instead of about 410. The browser's wait for embed layers fell from about 16 ms
+per frame to under 2; the 0.3 to 0.6 s waits above were recorded with real input.
+
+The camera and the embed layer were in step at every paint, so moving the canvas
+draw into a layout effect would not help. Why Chromium shows the two at different
+positions during that wait was not found; a reduced page in Electron 35 and 39 did
+not reproduce it.
+
 ### Operations on a large selection
 
 Work per operation must be proportional to the selection, never to its square.

@@ -1,0 +1,158 @@
+diff --git a/packages/excalidraw/components/App.wheel.ts b/packages/excalidraw/components/App.wheel.ts
+index 7d7d009..9fb2bbf 100644
+--- a/packages/excalidraw/components/App.wheel.ts
++++ b/packages/excalidraw/components/App.wheel.ts
+@@ -10,6 +10,9 @@ import type App from "./App";
+ /** `MouseEvent.buttons` bit of the wheel (middle) button */
+ const WHEEL_BUTTON_MASK = 4;
+ 
++/** zoom factor of one full wheel step below MIN_ZOOM //zsviczian */
++const LOW_ZOOM_STEP_FACTOR = 0.75;
++
+ /**
+  * Wheel input over the editor: pans the canvas, or zooms it around the
+  * pointer (`viewport.lastPosition`) — on ctrl/cmd+wheel (which is also how
+@@ -166,9 +169,23 @@ export class AppWheel {
+           // reduced amplification for small deltas (small movements on a trackpad)
+           Math.min(1, absDelta / 20);
+ 
++        //zsviczian - the host may allow zooming out past MIN_ZOOM. Fixed
++        // steps would cross that range in two, so steps become proportional.
++        // Crossing MIN_ZOOM in either direction stops at it first.
++        const zoom = state.zoom.value;
++        if (zoom < MIN_ZOOM || (zoom === MIN_ZOOM && delta > 0)) {
++          newZoom = Math.min(
++            MIN_ZOOM,
++            zoom * Math.pow(LOW_ZOOM_STEP_FACTOR, delta / MAX_STEP),
++          );
++        } else {
++          newZoom = Math.max(MIN_ZOOM, newZoom);
++        }
++
+         const minZoom = state.scrollConstraints?.lockZoom
+           ? state.scrollConstraints.zoom
+-          : MIN_ZOOM;
++          : 0;
++        // getNormalizedZoom applies the host's minimum and maximum
+         const nextZoom = getNormalizedZoom(Math.max(newZoom, minZoom));
+         if (nextZoom === state.zoom.value) {
+           // at a zoom limit there is nothing to do; flipping the bitmap-cache
+diff --git a/packages/excalidraw/tests/wheelZoomLimits.test.ts b/packages/excalidraw/tests/wheelZoomLimits.test.ts
+new file mode 100644
+index 0000000..56c7fc4
+--- /dev/null
++++ b/packages/excalidraw/tests/wheelZoomLimits.test.ts
+@@ -0,0 +1,113 @@
++import { MIN_ZOOM, ZOOM_STEP } from "@excalidraw/common";
++
++import { AppWheel } from "../components/App.wheel";
++
++import type App from "../components/App";
++import type { AppState } from "../types";
++
++const limits = vi.hoisted(() => ({ min: 0.1 }));
++
++vi.mock("../obsidianUtils", async (importOriginal) => ({
++  ...(await importOriginal<typeof import("../obsidianUtils")>()),
++  getZoomMin: () => limits.min,
++}));
++
++/** drives the real wheel handler against a minimal editor */
++const createEditor = (zoom: number) => {
++  const state = {
++    zoom: { value: zoom },
++    scrollX: 0,
++    scrollY: 0,
++    offsetLeft: 0,
++    offsetTop: 0,
++    width: 1000,
++    height: 1000,
++    scrollConstraints: null,
++    allowWheelZoom: false,
++    inputDevice: "trackpad",
++  } as unknown as AppState;
++  const app = {
++    state,
++    ownerWindow: window,
++    isNavigationEnabled: () => true,
++    pan: { isActive: () => false },
++    resetShouldCacheIgnoreZoomDebounced: vi.fn(),
++    viewport: {
++      lastPosition: { x: 100, y: 100 },
++      translate: (update: (state: AppState) => Partial<AppState> | null) => {
++        const next = update(state);
++        Object.assign(state, next);
++        return next !== null;
++      },
++    },
++  };
++  const wheel = new AppWheel(app as unknown as App);
++  const canvas = document.createElement("canvas");
++  canvas.addEventListener("wheel", wheel.handle);
++
++  return {
++    app,
++    /** one mouse-wheel notch, or a custom delta; returns the new zoom */
++    zoom: (deltaY: number) => {
++      canvas.dispatchEvent(
++        new WheelEvent("wheel", { deltaY, ctrlKey: true, cancelable: true }),
++      );
++      return state.zoom.value as number;
++    },
++  };
++};
++
++describe("wheel zoom limits", () => {
++  afterEach(() => {
++    limits.min = MIN_ZOOM;
++  });
++
++  it("zooms out gradually past MIN_ZOOM to a lower host minimum", () => {
++    limits.min = 0.01;
++    const { app, zoom } = createEditor(0.15);
++
++    expect(zoom(100)).toBe(MIN_ZOOM);
++    expect(zoom(100)).toBeCloseTo(0.075);
++    for (let i = 0; i < 10; i++) {
++      zoom(100);
++    }
++    expect(app.state.zoom.value).toBe(0.01);
++
++    // nothing to redraw at the limit
++    app.resetShouldCacheIgnoreZoomDebounced.mockClear();
++    expect(zoom(100)).toBe(0.01);
++    expect(app.resetShouldCacheIgnoreZoomDebounced).not.toHaveBeenCalled();
++  });
++
++  it("zooms back in gradually through MIN_ZOOM", () => {
++    limits.min = 0.01;
++    const { zoom } = createEditor(0.06);
++
++    expect(zoom(-100)).toBeCloseTo(0.08);
++    expect(zoom(-100)).toBe(MIN_ZOOM);
++    expect(zoom(-100)).toBeCloseTo(MIN_ZOOM + ZOOM_STEP);
++  });
++
++  it("takes small steps for small trackpad deltas below MIN_ZOOM", () => {
++    limits.min = 0.01;
++    const { zoom } = createEditor(0.05);
++
++    const next = zoom(0.5);
++    expect(next).toBeLessThan(0.05);
++    expect(next).toBeGreaterThan(0.048);
++  });
++
++  it("stops at the default and at a higher host minimum", () => {
++    expect(createEditor(0.15).zoom(100)).toBe(MIN_ZOOM);
++    expect(createEditor(MIN_ZOOM).zoom(100)).toBe(MIN_ZOOM);
++
++    limits.min = 0.3;
++    expect(createEditor(0.35).zoom(100)).toBe(0.3);
++  });
++
++  it("keeps the steps above MIN_ZOOM unchanged", () => {
++    limits.min = 0.01;
++    expect(createEditor(1).zoom(100)).toBeCloseTo(1 - ZOOM_STEP);
++    expect(createEditor(0.5).zoom(-100)).toBeCloseTo(0.5 + ZOOM_STEP);
++  });
++});

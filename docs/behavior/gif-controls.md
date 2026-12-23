@@ -33,7 +33,8 @@ largest play until their combined native size reaches 4 megapixels
 frame, or the fullest of eight sampled frames when the first is empty.
 The largest always plays, and so does a GIF that is selected on its own, hovered
 as an active embed, or already under the GIF controls. Zooming in leaves fewer
-GIFs on screen, so they resume. Nothing is written to the Board, and unloading
+GIFs on screen, so they resume. A GIF of at most 64 px on screen is drawn as a still
+on the canvas instead; see [ADR 0018](../adr/0018-large-boards.md). Nothing is written to the Board, and unloading
 the plugin restores native playback. Animated WebP/APNG, remote GIFs and the F10
 read-only window are not limited.
 
