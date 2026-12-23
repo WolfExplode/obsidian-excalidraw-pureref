@@ -16,7 +16,7 @@ editor unless noted otherwise.
 | **Alt+double-click** with cropped images selected | Removes the plugin's custom viewport crop when present; otherwise removes Excalidraw's native crop, restoring each image in place. | Adds a consistent uncrop gesture for both crop layers. |
 | Double-click a custom-cropped image | Opens Excalidraw's native crop editor for the generated image. | No longer removes the plugin's custom viewport crop. |
 | Right-button drag in the Transparent editor | Moves the window, whichever tool is active. A click without a drag still opens the context menu. | Excalidraw would otherwise pan with the right button while the hand tool or view mode is active. |
-| **Ctrl/Cmd+wheel** or pinch zoom in the Transparent editor | Changes zoom by Excalidraw's base linear wheel delta, anchored at the cursor. | Removes Excalidraw's additional logarithmic acceleration above 100% zoom. Normal Excalidraw views retain native zoom behavior. |
+| **Ctrl/Cmd+wheel** or pinch zoom (or a plain wheel, if Excalidraw's preferences make it zoom) | Each wheel notch changes the zoom by 15% of its current value, anchored at the cursor, so it feels the same at every zoom level and a notch in and a notch out cancel. Larger wheel deltas count as several notches. Excalidraw's **Minimum zoom** and **Maximum zoom** settings apply. | Replaces Excalidraw's steps of a fixed number of percentage points. Zooming while the wheel button is held down, and the toolbar's zoom buttons, stay native. |
 
 All image crop and flip operations are one undoable Board change. A gesture with
 no selected image is left alone, except that plain Alt-drag is still normalized

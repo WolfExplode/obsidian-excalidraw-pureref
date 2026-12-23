@@ -30,6 +30,9 @@ buttons already follow the setting. With it, the wheel follows the setting too.
 Below 10%, each wheel step changes the zoom by a quarter instead of a fixed
 5 points. Steps above 10% are unchanged, and a zoom that crosses 10% stops there first.
 
+The host plugin now handles wheel zoom itself (`src/wheel-zoom.ts`), so this patch
+only matters for zooming with the wheel button held, or with the host plugin disabled.
+
 Its test is `packages/excalidraw/tests/wheelZoomLimits.test.ts`. The upstream
 `wheel.test.tsx` cannot load in this fork, because `createTestHook` is commented out.
 

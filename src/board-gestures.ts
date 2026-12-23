@@ -10,6 +10,7 @@ import { attachImageNormalize } from "./image-normalize";
 import { attachOpacityKeydown, type OpacityKeydownOptions } from "./opacity-keys";
 import { attachPackKeydown } from "./pack-keys";
 import { attachTransformKeydown } from "./transform-keys";
+import { attachWheelZoom } from "./wheel-zoom";
 import { attachZOrderKeydown } from "./zorder-keys";
 import { attachShowInExplorer } from "./show-in-explorer";
 
@@ -24,7 +25,7 @@ export interface BoardGestureOptions {
 /**
  * Binds every PureRef Board gesture to one window: pack, z-order, opacity,
  * hold-C crop, Alt+Shift flip, Ctrl-drag box deselect, Alt-drag duplicate blocking, Blender-style
- * modal transforms, the Normalize submenu, Find Duplicates, and trimming
+ * modal transforms, wheel zoom, the Normalize submenu, Find Duplicates, and trimming
  * Cut/Copy/Paste from the context menu. The Transparent editor is a page of its
  * own, so main.ts binds them there the same way.
  *
@@ -41,6 +42,7 @@ export function attachBoardGestures(win: Window, app: App, options: BoardGesture
 		attachDeselectDrag(win, app, hotkeys),
 		attachAltDragDuplicateBlocker(win, app),
 		attachTransformKeydown(win, app, hotkeys),
+		attachWheelZoom(win, app),
 		attachImageNormalize(win, app, hotkeys),
 		attachDuplicateFinder(win, app, hotkeys),
 		attachShowInExplorer(win, app),
