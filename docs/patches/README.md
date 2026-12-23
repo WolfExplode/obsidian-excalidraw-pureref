@@ -11,6 +11,12 @@ Two further patches keep Boards with thousands of images usable:
 
 Build and install as described below. A public Excalidraw update replaces both.
 
+The consumer patch also opens embeds three at a time, when the window is idle
+(`src/utils/embedLoadQueue.ts`). All embeds in view mount in one commit, and a Board
+with 504 of them used to open every file at once: about 3 frames per second and 9 GB
+of memory while loading. The largest embeds in view load first, and closing the Board
+drops the ones still waiting.
+
 ## Embed previews
 
 [excalidraw-0.18.140-embed-previews.patch](excalidraw-0.18.140-embed-previews.patch)

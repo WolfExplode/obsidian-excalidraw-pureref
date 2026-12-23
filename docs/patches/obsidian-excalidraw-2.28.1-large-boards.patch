@@ -1406,6 +1406,92 @@ index 75ab8c52..6c7fa6a4 100644
  export const useDefaultExcalidrawFrame = (
    element: ExcalidrawEmbeddableElement,
  ) => {
+diff --git a/src/utils/embedLoadQueue.ts b/src/utils/embedLoadQueue.ts
+new file mode 100644
+index 00000000..f5f626d9
+--- /dev/null
++++ b/src/utils/embedLoadQueue.ts
+@@ -0,0 +1,80 @@
++/**
++ * Opens the embeds of a drawing a few at a time.
++ *
++ * All embeds in view mount in one React commit. Opening hundreds of files at once
++ * kept the window from responding for many seconds and took gigabytes of memory,
++ * so that a large drawing opened by mistake could hardly be closed again.
++ */
++
++/** Enough to keep the decoders busy while the main thread builds the next embed. */
++const CONCURRENT_LOADS = 3;
++/**
++ * An embed waits until the window has nothing more urgent to do. This only bounds
++ * that wait, so that embeds still load where an animation leaves no idle time.
++ */
++const MAX_IDLE_WAIT_MS = 1000;
++
++type EmbedLoad = {
++  /** Largest first. Asked for each turn, since the user may move meanwhile. */
++  priority: () => number;
++  run: () => Promise<void>;
++};
++
++const waiting = new Set<EmbedLoad>();
++let running = 0;
++
++const nextIdle = (): Promise<void> =>
++  new Promise((resolve) => {
++    // Not available in Safari.
++    if (typeof window.requestIdleCallback === "function") {
++      window.requestIdleCallback(() => resolve(), {
++        timeout: MAX_IDLE_WAIT_MS,
++      });
++    } else {
++      window.setTimeout(resolve, 0);
++    }
++  });
++
++const takeNext = (): EmbedLoad | null => {
++  let next: EmbedLoad | null = null;
++  let highest = -Infinity;
++  for (const load of waiting) {
++    const priority = load.priority();
++    if (!next || priority > highest) {
++      next = load;
++      highest = priority;
++    }
++  }
++  if (next) {
++    waiting.delete(next);
++  }
++  return next;
++};
++
++const work = async (): Promise<void> => {
++  try {
++    while (waiting.size > 0) {
++      await nextIdle();
++      // Chosen only now: it may have been canceled, or another be needed sooner.
++      try {
++        await takeNext()?.run();
++      } catch (error: unknown) {
++        console.error("Excalidraw: could not load an embed", error);
++      }
++    }
++  } finally {
++    running--;
++  }
++};
++
++/** Runs `load` when it is its turn. Returns a function that gives up the turn. */
++export const queueEmbedLoad = (load: EmbedLoad): (() => void) => {
++  waiting.add(load);
++  if (running < CONCURRENT_LOADS) {
++    running++;
++    void work();
++  }
++  return () => {
++    waiting.delete(load);
++  };
++};
 diff --git a/src/utils/excalidrawAutomateUtils.ts b/src/utils/excalidrawAutomateUtils.ts
 index 30015f45..23b6c1cf 100644
 --- a/src/utils/excalidrawAutomateUtils.ts
@@ -1645,10 +1731,10 @@ index e542b3c5..59c8ed2a 100644
      const containerBoundTextElmenetsReferencedInElements = elements
        .filter(
 diff --git a/src/view/components/CustomEmbeddable.tsx b/src/view/components/CustomEmbeddable.tsx
-index 4a9b45f6..26f271b3 100644
+index 4a9b45f6..49f8798d 100644
 --- a/src/view/components/CustomEmbeddable.tsx
 +++ b/src/view/components/CustomEmbeddable.tsx
-@@ -19,7 +19,7 @@ import {
+@@ -19,9 +19,10 @@ import {
    processLinkText,
    patchMobileView,
    setFileToLocalGraph,
@@ -1656,12 +1742,52 @@ index 4a9b45f6..26f271b3 100644
 +  createSettlingLeaf,
    predictViewType,
  } from "src/utils/customEmbeddableUtils";
++import { queueEmbedLoad } from "src/utils/embedLoadQueue";
  import { EmbeddableMDCustomProps } from "src/shared/Dialogs/EmbeddableSettings";
-@@ -886,13 +886,17 @@ function RenderObsidianView({
+ import { EmbeddableLeafRef } from "src/types/excalidrawViewTypes";
+ import { t } from "src/lang/helpers";
+@@ -29,6 +30,25 @@ import { removeStyle, setStyle } from "src/utils/styleUtils";
+ import { isInstanceOfHTMLElement } from "src/utils/typechecks";
+ import { errorlog } from "src/utils/coreUtils";
+ 
++/** Embeds in view come first, larger ones before smaller ones. */
++const getEmbedLoadPriority = (
++  view: ExcalidrawView,
++  { x, y, width, height }: ExcalidrawEmbeddableElement,
++): number => {
++  const appState = view.excalidrawAPI?.getAppState();
++  const area = width * height;
++  if (!appState) {
++    return area;
++  }
++  const { scrollX, scrollY, zoom } = appState;
++  const isInView =
++    x + width + scrollX >= 0 &&
++    y + height + scrollY >= 0 &&
++    x + scrollX <= appState.width / zoom.value &&
++    y + scrollY <= appState.height / zoom.value;
++  return isInView ? area : -1 / Math.max(area, 1);
++};
++
+ declare const mainDocument: Document;
+ declare const deliberateCreateElement: (document: Document, tagName: string) => HTMLStyleElement;
+ 
+@@ -825,6 +845,7 @@ function RenderObsidianView({
+       node: null,
+       editNode: null,
+     };
++    let cancelLoad: (() => void) | null = null;
+ 
+     const createNode = (viewType: string) => {
+       if (!requireApiVersion("1.9.10")) {
+@@ -885,14 +906,22 @@ function RenderObsidianView({
+           );
          }
        } else {
-         void (async () => {
+-        void (async () => {
 -          const { rootSplit, leaf } = createLeaf(view);
++        const mounted = leafRef.current;
++        const loadLeaf = async () => {
 +          const { rootSplit, leaf, settle } = createSettlingLeaf(view);
            leafRef.current.leaf = leaf;
 -          await leafRef.current.leaf.openFile(file, {
@@ -1670,7 +1796,7 @@ index 4a9b45f6..26f271b3 100644
 -            ...(subpath ? { eState: { subpath } } : {}),
 -          });
 +          try {
-+            await leafRef.current.leaf.openFile(file, {
++            await leaf.openFile(file, {
 +              active: false,
 +              state: { mode: "preview" },
 +              ...(subpath ? { eState: { subpath } } : {}),
@@ -1678,10 +1804,46 @@ index 4a9b45f6..26f271b3 100644
 +          } finally {
 +            settle();
 +          }
++          if (leafRef.current !== mounted) {
++            return; // unmounted meanwhile, which detached the leaf
++          }
            const viewType = leafRef.current.leaf.view?.getViewType();
            viewTypeRef.current = viewType;
            if (viewType === "canvas") {
-@@ -1484,6 +1488,12 @@ export const CustomEmbeddable: React.FC<{
+@@ -909,7 +938,7 @@ function RenderObsidianView({
+               type: "markdown",
+               state: { file: null },
+             });
+-            leafRef.current.leaf?.detach();
++            leafRef.current?.leaf?.detach();
+           } else {
+             const workspaceLeaf: HTMLDivElement =
+               rootSplit.containerEl.querySelector("div.workspace-leaf");
+@@ -928,12 +957,22 @@ function RenderObsidianView({
+               viewType,
+             );
+             view.updateEmbeddableLeafRef(element.id, leafRef.current);
++            // The next embed waits for this picture, or decoding would pile up.
++            await rootSplit.containerEl
++              .querySelector("img")
++              ?.decode()
++              .catch(() => {});
+           }
+-        })();
++        };
++        cancelLoad = queueEmbedLoad({
++          priority: () => getEmbedLoadPriority(view, element),
++          run: loadLeaf,
++        });
+       }
+     }
+ 
+     return () => {
++      cancelLoad?.();
+       // disconnect observer if any
+       pdfObserverRef.currentCleanup?.();
+       pdfObserverRef.current?.disconnect();
+@@ -1484,6 +1523,12 @@ export const CustomEmbeddable: React.FC<{
    const mdProps: EmbeddableMDCustomProps =
      (element.customData?.mdProps as EmbeddableMDCustomProps) || null;
    const selectedElementIds = Object.keys(appState.selectedElementIds);
@@ -1694,7 +1856,7 @@ index 4a9b45f6..26f271b3 100644
    return (
      <div
        id={`embed-${element.id}`}
-@@ -1518,7 +1528,7 @@ export const CustomEmbeddable: React.FC<{
+@@ -1518,7 +1563,7 @@ export const CustomEmbeddable: React.FC<{
          selectedElementId={
            selectedElementIds.length === 1 ? selectedElementIds[0] : null
          }
