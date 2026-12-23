@@ -224,3 +224,13 @@ body.epr-chrome-hidden .view-content {
 	text-align: center;
 	overflow-wrap: anywhere;
 }
+
+/*
+ * Excalidraw hides an embed that leaves the view. A web page runs in a process of
+ * its own, and when it is hidden the whole window waits 4 to 5 frames for it, so
+ * zooming past one stuttered. Once loaded, it therefore stays shown; the canvas
+ * clips it while it is out of view.
+ */
+.excalidraw .excalidraw__embeddable-container:has(iframe, webview) {
+	display: block !important;
+}

@@ -115,13 +115,15 @@ async function prepareStills(plugin: ExcalidrawPureRefPlugin, leaf: WorkspaceLea
 	if (state.working) return;
 	state.working = true;
 	try {
-		const probe = createProbe(state.root.ownerDocument);
-		if (!probe) return;
+		// Runs every frame while the camera moves, mostly with nothing to do.
+		let probe: CanvasRenderingContext2D | null = null;
 		let sliceStart = state.win.performance.now();
 		while (!state.disposed) {
 			const next = Array.from(state.wanted).find(([id, want]) =>
 				!state.failed.has(want.img) && (state.stills.get(id)?.side ?? 0) < want.side);
 			if (!next) return;
+			probe ??= createProbe(state.root.ownerDocument);
+			if (!probe) return;
 			const [id, { img, side, linkpath }] = next;
 			try {
 				const scale = Math.min(1, side / Math.max(img.naturalWidth, img.naturalHeight));

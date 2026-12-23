@@ -27,6 +27,18 @@ Its tests are `embedPreviews.test.ts` and `staticSceneRegions.test.ts` in
 It also skips link icons smaller than a pixel, which threw an error for every linked
 element in every frame below about 7% zoom.
 
+## Zoom gestures
+
+[excalidraw-0.18.140-zoom-gestures.patch](excalidraw-0.18.140-zoom-gestures.patch)
+applies on top of the embed-previews patch above. While zooming out, the renderer
+copied the whole canvas on almost every step. Those copies made Chromium collect
+garbage about every 0.7 s, at 0.1 s each on a large heap. It now copies only when many
+elements would have to be drawn again, or when little of the old picture is left, and
+always into the same canvas. Zooming in stretches finished pixels up to about 4x, not
+2x, and link icons are not made again until the gesture ends.
+
+Its tests are in `packages/excalidraw/tests/staticSceneRegions.test.ts`.
+
 ## Wheel zoom minimum
 
 [excalidraw-0.18.140-wheel-zoom-minimum.patch](excalidraw-0.18.140-wheel-zoom-minimum.patch)
