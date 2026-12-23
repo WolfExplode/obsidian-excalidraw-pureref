@@ -3,6 +3,7 @@ import type ExcalidrawPureRefPlugin from "../main";
 import { localLinkpath } from "./board-render";
 import { getExcalidrawApi, getExcalidrawFileForLeaf, findEmbed, type SceneElement } from "./excalidraw-view";
 import { planGifPlayback, stillCandidates, stillSide, type VisibleGif } from "./gif-budget";
+import { idleTask } from "./idle-task";
 import { isLodImageVisible } from "./image-lod-policy";
 import { attachPerLeafScanner } from "./leaf-scanner";
 import { SceneRevision } from "./scene-revision";
@@ -36,7 +37,7 @@ interface State {
 	gifs: { element: SceneElement; linkpath: string }[];
 	working: boolean;
 	disposed: boolean;
-	raf: number;
+	updates: ReturnType<typeof idleTask>;
 	observer: MutationObserver;
 	schedule: () => void;
 	onLoad: () => void;
@@ -115,7 +116,7 @@ async function prepareStills(plugin: ExcalidrawPureRefPlugin, leaf: WorkspaceLea
 	if (state.working) return;
 	state.working = true;
 	try {
-		// Runs every frame while the camera moves, mostly with nothing to do.
+		// Runs again and again while the camera moves, mostly with nothing to do.
 		let probe: CanvasRenderingContext2D | null = null;
 		let sliceStart = state.win.performance.now();
 		while (!state.disposed) {
@@ -233,10 +234,7 @@ export function attachGifFreeze(plugin: ExcalidrawPureRefPlugin): () => void {
 			const root = leaf.view.containerEl.querySelector<HTMLElement>(".excalidraw");
 			const win = root?.ownerDocument.defaultView as (Window & typeof globalThis) | null | undefined;
 			if (!root || !win) return null;
-			const schedule = () => {
-				if (state.disposed || state.raf) return;
-				state.raf = win.requestAnimationFrame(() => { state.raf = 0; update(plugin, leaf, state); });
-			};
+			const schedule = () => { if (!state.disposed) state.updates.schedule(); };
 			// Embeds mount, and their images load, after the scene change that added them.
 			const onLoad = () => schedule();
 			const observer = new win.MutationObserver(records => {
@@ -245,7 +243,7 @@ export function attachGifFreeze(plugin: ExcalidrawPureRefPlugin): () => void {
 			});
 			const state: State = { root, win, stills: new Map(), muted: new Map(), wanted: new Map(), failed: new WeakSet(),
 				revision: new SceneRevision(), gifs: [],
-				working: false, disposed: false, raf: 0, observer, schedule, onLoad };
+				working: false, disposed: false, updates: idleTask(win, () => update(plugin, leaf, state)), observer, schedule, onLoad };
 			observer.observe(root, { childList: true, subtree: true });
 			root.addEventListener("load", onLoad, true);
 			schedule();
@@ -256,7 +254,7 @@ export function attachGifFreeze(plugin: ExcalidrawPureRefPlugin): () => void {
 			state.disposed = true;
 			state.observer.disconnect();
 			state.root.removeEventListener("load", state.onLoad, true);
-			state.win.cancelAnimationFrame(state.raf);
+			state.updates.cancel();
 			for (const id of Array.from(state.stills.keys())) discard(state, id);
 			for (const { undo } of state.muted.values()) undo();
 			state.muted.clear();

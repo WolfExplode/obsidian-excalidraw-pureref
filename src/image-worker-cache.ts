@@ -15,6 +15,13 @@ const RECALL_BATCH = 256;
 /** The detail a zoomed-out Board asks for, for all of its images at once. */
 export const SMALL_TIER = 128;
 
+/**
+ * How far a preview is stretched before a sharper one is made, on Boards whose
+ * previews had to shrink to fit. Those show thousands of images at once, and sharper
+ * ones for all of them are slow to draw.
+ */
+export const PREVIEW_STRETCH = 1.5;
+
 /** Prepared pixel tiers, not canvases with deferred original-image commands. */
 export class WorkerImageCache<T extends ProxyBitmap> {
 	private entries = new Map<string, Entry<T>>();
@@ -107,10 +114,11 @@ export class WorkerImageCache<T extends ProxyBitmap> {
 		}
 		// Runs per image per frame: the smallest adequate tier, else the sharpest one.
 		const enough = Math.min(needed, Math.max(naturalWidth, naturalHeight));
+		const stretch = this.previewSize < SMALL_TIER ? PREVIEW_STRETCH : 1;
 		let adequate: Entry<T> | undefined;
 		let sharpest: Entry<T> | undefined;
 		for (const entry of this.byFile.get(fileId)?.values() ?? []) {
-			const fits = entry.tier >= tier || (entry.tier === 0 && Math.max(entry.bitmap.width, entry.bitmap.height) >= enough);
+			const fits = entry.tier >= tier || (entry.tier === 0 && Math.max(entry.bitmap.width, entry.bitmap.height) * stretch >= enough);
 			if (fits && (!adequate || entry.tier < adequate.tier)) adequate = entry;
 			if (!sharpest || entry.tier > sharpest.tier) sharpest = entry;
 		}

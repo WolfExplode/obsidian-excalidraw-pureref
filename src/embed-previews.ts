@@ -2,6 +2,7 @@ import type ExcalidrawPureRefPlugin from "../main";
 import { isTinyEmbed, placeMedia, previewSize } from "./embed-preview-policy";
 import { getExcalidrawApi, findEmbed, type ExcalidrawApi, type SceneElement } from "./excalidraw-view";
 import { EmbedStillWorker } from "./embed-still-worker";
+import { idleTask } from "./idle-task";
 import { attachPerLeafScanner } from "./leaf-scanner";
 import { SceneRevision } from "./scene-revision";
 
@@ -70,7 +71,7 @@ export function attachEmbedPreviews(plugin: ExcalidrawPureRefPlugin): () => void
 			const failed = new WeakMap<Media, string>();
 			const revision = new SceneRevision();
 			let embeds: SceneElement[] = [];
-			let disposed = false, working = false, raf = 0;
+			let disposed = false, working = false;
 			/** Only Boards that need a still start a thread for it. */
 			let worker: EmbedStillWorker | null = null;
 
@@ -132,9 +133,8 @@ export function attachEmbedPreviews(plugin: ExcalidrawPureRefPlugin): () => void
 				}
 				void prepare();
 			};
-			const schedule = () => {
-				if (!disposed && !raf) raf = win.requestAnimationFrame(() => { raf = 0; update(); });
-			};
+			const updates = idleTask(win, update);
+			const schedule = () => { if (!disposed) updates.schedule(); };
 			// Embeds mount, and their pictures load, after the scene change that added them.
 			const observer = new win.MutationObserver(records => {
 				if (records.some(({ target }) => !(target as Element).closest?.(".epr-gif-controls"))) schedule();
@@ -147,7 +147,7 @@ export function attachEmbedPreviews(plugin: ExcalidrawPureRefPlugin): () => void
 				disposed = true;
 				observer.disconnect();
 				root.removeEventListener("load", schedule, true);
-				win.cancelAnimationFrame(raf);
+				updates.cancel();
 				worker?.dispose();
 				api.setEmbedPreviewProvider?.(null);
 			} };

@@ -39,6 +39,22 @@ always into the same canvas. Zooming in stretches finished pixels up to about 4x
 
 Its tests are in `packages/excalidraw/tests/staticSceneRegions.test.ts`.
 
+## Camera moves on large Boards
+
+[excalidraw-0.18.140-camera-moves.patch](excalidraw-0.18.140-camera-moves.patch)
+applies on top of the zoom-gestures patch above.
+
+- Chromium keeps about 2,000 separate images on the GPU. A view with more sent all of
+  them there again for every full redraw: 160 ms for 5,600 images. Images up to 64 px
+  are now drawn from packed sheets (`packages/element/src/imageSheet.ts`), in 10 ms.
+- When only the camera moved, `App.renderEmbeddables` returns the same React node for
+  each embed, so React skips it.
+- During a zoom gesture, an embed drawn as a still stays one until the gesture ends.
+- A row of images scrolling in no longer makes the redrawn area the whole canvas.
+
+Its tests are `imageSheet.test.ts` in `packages/element/tests`, and `embedPreviews.test.ts`
+and `staticSceneRegions.test.ts` in `packages/excalidraw/tests`.
+
 ## Wheel zoom minimum
 
 [excalidraw-0.18.140-wheel-zoom-minimum.patch](excalidraw-0.18.140-wheel-zoom-minimum.patch)

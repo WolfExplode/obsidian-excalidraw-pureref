@@ -1,0 +1,588 @@
+diff --git a/packages/element/src/imageSheet.ts b/packages/element/src/imageSheet.ts
+new file mode 100644
+index 0000000..0887a3b
+--- /dev/null
++++ b/packages/element/src/imageSheet.ts
+@@ -0,0 +1,102 @@
++/**
++ * zsviczian -- Packs small display pixels into a few large canvases.
++ * Author: WolfExplode. Chromium keeps about 2,000 separate images on the GPU. A
++ * zoomed-out Board that shows more sent every one of them there again each time it
++ * was drawn: 160 ms for 5,600 images, against 10 ms from sheets.
++ */
++
++/** Longest side that is packed; larger images are never in view by the thousand. */
++const MAX_SIDE = 64;
++/** Fewer images than this are quick to draw without sheets. */
++export const SHEET_MIN_IMAGES = 1000;
++const PAGE_SIDE = 2048;
++/** 16 MB each. When more are needed, stale images are dropped by starting over. */
++const MAX_PAGES = 8;
++
++export interface SheetSlot {
++  page: HTMLCanvasElement;
++  x: number;
++  y: number;
++}
++
++interface Page {
++  canvas: HTMLCanvasElement;
++  /** side of a slot, with a transparent pixel on every side of the image */
++  cell: number;
++  used: number;
++}
++
++let slots = new WeakMap<ImageBitmap, SheetSlot>();
++let pages: Page[] = [];
++/** Images drawn on their own since `startSheetDraw`; null while not collecting. */
++let missing: Set<ImageBitmap> | null = null;
++
++const reset = () => {
++  slots = new WeakMap();
++  pages = [];
++};
++
++/** Call before drawing `count` elements, and `finishSheetDraw` after. */
++export const startSheetDraw = (count: number) => {
++  missing = count >= SHEET_MIN_IMAGES ? new Set() : null;
++};
++
++export const getSheetSlot = (image: ImageBitmap): SheetSlot | undefined => {
++  if (image.width > MAX_SIDE || image.height > MAX_SIDE) {
++    return undefined;
++  }
++  const slot = slots.get(image);
++  if (!slot) {
++    missing?.add(image);
++  }
++  return slot;
++};
++
++const getPage = (cell: number): Page | null => {
++  const perPage = Math.floor(PAGE_SIDE / cell) ** 2;
++  const open = pages.find((page) => page.cell === cell && page.used < perPage);
++  if (open) {
++    return open;
++  }
++  if (pages.length >= MAX_PAGES) {
++    return null;
++  }
++  const canvas = document.createElement("canvas");
++  canvas.width = canvas.height = PAGE_SIDE;
++  // a lost GPU context loses the pixels
++  canvas.addEventListener("contextlost", reset);
++  const page = { canvas, cell, used: 0 };
++  pages.push(page);
++  return page;
++};
++
++/**
++ * Packs what was missing, for the next draw. Not during the draw itself: a canvas
++ * that changes between two copies from it is duplicated by the browser each time.
++ */
++export const finishSheetDraw = () => {
++  const images = missing;
++  missing = null;
++  // a few strays are not worth changing a sheet for
++  if (!images || images.size < SHEET_MIN_IMAGES / 10) {
++    return;
++  }
++  for (const image of images) {
++    const side = Math.max(image.width, image.height);
++    if (!side) {
++      continue; // closed
++    }
++    const cell = (side > MAX_SIDE / 2 ? MAX_SIDE : MAX_SIDE / 2) + 2;
++    const page = getPage(cell);
++    if (!page) {
++      reset();
++      return;
++    }
++    const columns = Math.floor(PAGE_SIDE / cell);
++    const x = (page.used % columns) * cell + 1;
++    const y = Math.floor(page.used / columns) * cell + 1;
++    page.used++;
++    page.canvas.getContext("2d")!.drawImage(image, x, y);
++    slots.set(image, { page: page.canvas, x, y });
++  }
++};
+diff --git a/packages/element/src/renderElement.ts b/packages/element/src/renderElement.ts
+index 5d94b87..10e61ba 100644
+--- a/packages/element/src/renderElement.ts
++++ b/packages/element/src/renderElement.ts
+@@ -72,6 +72,7 @@ import {
+ } from "./typeChecks";
+ import { getContainingFrame } from "./frame";
+ import { getCornerRadius } from "./utils";
++import { getSheetSlot } from "./imageSheet"; // zsviczian -- thousands of small images
+ 
+ import { ShapeCache } from "./shape";
+ import { getImageRenderSource } from "./imageRenderSource"; // zsviczian -- display-only image proxies
+@@ -852,10 +853,14 @@ const drawPreparedImage = (
+       height: original.naturalHeight,
+     };
+     context.imageSmoothingEnabled = true;
++    const slot =
++      prepared && display.image === prepared
++        ? getSheetSlot(prepared)
++        : undefined;
+     context.drawImage(
+-      display.image,
+-      crop.x * display.scaleX,
+-      crop.y * display.scaleY,
++      slot?.page ?? display.image,
++      (slot?.x ?? 0) + crop.x * display.scaleX,
++      (slot?.y ?? 0) + crop.y * display.scaleY,
+       crop.width * display.scaleX,
+       crop.height * display.scaleY,
+       0,
+diff --git a/packages/element/tests/imageSheet.test.ts b/packages/element/tests/imageSheet.test.ts
+new file mode 100644
+index 0000000..23d6e87
+--- /dev/null
++++ b/packages/element/tests/imageSheet.test.ts
+@@ -0,0 +1,68 @@
++import { describe, expect, it } from "vitest";
++
++import {
++  finishSheetDraw,
++  getSheetSlot,
++  SHEET_MIN_IMAGES,
++  startSheetDraw,
++} from "../src/imageSheet";
++
++const images = (count: number, width = 32, height = 24) =>
++  Array.from({ length: count }, () => {
++    const image = document.createElement("canvas");
++    image.width = width;
++    image.height = height;
++    return image as unknown as ImageBitmap;
++  });
++
++const draw = (all: ImageBitmap[]) => {
++  startSheetDraw(all.length);
++  const slots = all.map(getSheetSlot);
++  finishSheetDraw();
++  return slots;
++};
++
++describe("image sheets", () => {
++  it("packs many small images for the next draw, without overlap", () => {
++    const all = [
++      ...images(SHEET_MIN_IMAGES * 3),
++      ...images(SHEET_MIN_IMAGES, 40, 64),
++    ];
++    expect(draw(all).some(Boolean)).toBe(false);
++    const slots = draw(all).map((slot, i) => ({ ...slot!, image: all[i] }));
++    const pages = new Map<unknown, Set<string>>();
++    for (const { page, x, y, image } of slots) {
++      expect(x + image.width).toBeLessThan(page.width);
++      expect(y + image.height).toBeLessThan(page.height);
++      const taken = pages.get(page) ?? new Set();
++      expect(taken.has(`${x},${y}`)).toBe(false);
++      pages.set(page, taken.add(`${x},${y}`));
++    }
++    expect(pages.size).toBe(3); // 32 px and 64 px images do not share one
++  });
++
++  it("leaves few or large images alone", () => {
++    const few = images(10);
++    const large = images(SHEET_MIN_IMAGES, 65, 20);
++    draw(few);
++    draw(large);
++    expect(draw(few).some(Boolean)).toBe(false);
++    expect(draw(large).some(Boolean)).toBe(false);
++  });
++
++  it("starts over instead of growing without limit", () => {
++    const first = images(3000, 64, 64);
++    // the draw that runs out of room starts over, and the one after it packs
++    const settle = () => {
++      draw(first);
++      draw(first);
++      return draw(first).every(Boolean);
++    };
++    expect(settle()).toBe(true);
++    for (let i = 0; i < 3; i++) {
++      draw(images(3000, 64, 64));
++    }
++    expect(draw(first).every(Boolean)).toBe(false);
++    expect(settle()).toBe(true);
++  });
++});
+diff --git a/packages/excalidraw/components/App.tsx b/packages/excalidraw/components/App.tsx
+index f8c7b07..193d13e 100644
+--- a/packages/excalidraw/components/App.tsx
++++ b/packages/excalidraw/components/App.tsx
+@@ -834,9 +834,65 @@ class App extends React.Component<AppProps, AppState> {
+         id === single ||
+         id === activeEmbeddable?.element?.id ||
+         this.embedsValidationStatus.get(id) !== true,
++      this.state.shouldCacheIgnoreZoom,
+     );
+   }
+ 
++  /** What the embeds were last rendered from, and the result for each. */
++  private embedInputs: {
++    props: AppProps;
++    state: AppState;
++    nonce: ReturnType<Scene["getSceneNonce"]>;
++  } | null = null;
++  private embedNodes = new WeakMap<
++    ExcalidrawElement,
++    {
++      version: number;
++      visible: boolean;
++      /** null if made during a zoom gesture */
++      settledZoom: number | null;
++      node: React.JSX.Element;
++    }
++  >();
++  /**
++   * Whether nothing but the camera changed since the last render. It is applied to
++   * the embeds' parents, so React can then skip each embed. Rendering 504 of them
++   * for every step took longer than everything else together.
++   */
++  private isCameraMove() {
++    const previous = this.embedInputs;
++    const { props, state } = this;
++    const nonce = this.scene.getSceneNonce();
++    this.embedInputs = { props, state, nonce };
++    if (
++      !previous ||
++      previous.props !== props ||
++      previous.nonce !== nonce ||
++      this.shouldRenderAllEmbeddables ||
++      this.elementRenderOverrides.size ||
++      this.elementsPendingErasure.size
++    ) {
++      return false;
++    }
++    let moved = false;
++    for (const key of Object.keys(state) as (keyof AppState)[]) {
++      if (Object.is(previous.state[key], state[key])) {
++        continue;
++      }
++      if (
++        key !== "scrollX" &&
++        key !== "scrollY" &&
++        key !== "zoom" &&
++        key !== "shouldCacheIgnoreZoom"
++      ) {
++        return false;
++      }
++      moved = true;
++    }
++    // without any change this is a requested refresh
++    return moved;
++  }
++
+   // zsviczian END
+   private iFrameRefs = new Map<ExcalidrawElement["id"], HTMLIFrameElement>();
+   /**
+@@ -2023,6 +2079,8 @@ class App extends React.Component<AppProps, AppState> {
+     const scale = this.state.zoom.value;
+     const normalizedWidth = this.state.width;
+     const normalizedHeight = this.state.height;
++    const isCameraMove = this.isCameraMove(); // zsviczian
++    const isZooming = this.state.shouldCacheIgnoreZoom; // zsviczian
+ 
+     const embeddableElements = this.scene
+       .getNonDeletedElements()
+@@ -2103,6 +2161,18 @@ class App extends React.Component<AppProps, AppState> {
+             );
+           }
+ 
++          // zsviczian START -- the same node again lets React skip the embed
++          const rendered = this.embedNodes.get(el);
++          if (
++            isCameraMove &&
++            rendered?.version === el.version &&
++            rendered.visible === isVisible &&
++            (isZooming || rendered.settledZoom === scale)
++          ) {
++            return rendered.node;
++          }
++          // zsviczian END
++
+           let src: IframeData | null;
+           const embedLink = getEmbedLink(toValidURL(el.link || "")); //zsviczian
+           let isPendingGeneration = false;
+@@ -2242,7 +2312,7 @@ class App extends React.Component<AppProps, AppState> {
+             MAX_EMBEDDABLE_VIEWPORT_SCALE,
+           );
+ 
+-          return (
++          const node = (
+             <div
+               key={el.id}
+               className={clsx("excalidraw__embeddable-container", {
+@@ -2367,6 +2437,14 @@ class App extends React.Component<AppProps, AppState> {
+               </div>
+             </div>
+           );
++          // zsviczian
++          this.embedNodes.set(el, {
++            version: el.version,
++            visible: isVisible,
++            settledZoom: isZooming ? null : scale,
++            node,
++          });
++          return node;
+         })}
+         </div>
+       </div>
+diff --git a/packages/excalidraw/renderer/embedPreviews.ts b/packages/excalidraw/renderer/embedPreviews.ts
+index bc60012..f9651e1 100644
+--- a/packages/excalidraw/renderer/embedPreviews.ts
++++ b/packages/excalidraw/renderer/embedPreviews.ts
+@@ -29,13 +29,18 @@ export type EmbedPreviews = ReadonlyMap<
+ 
+ export const NO_EMBED_PREVIEWS: EmbedPreviews = new Map();
+ 
+-/** Returns `previous` itself if nothing changed, so that nothing is drawn again. */
++/**
++ * Returns `previous` itself if nothing changed, so that nothing is drawn again.
++ * `keep` holds on to the previews there are, whatever the zoom: during a zoom gesture
++ * each embed that turned live would cost a full redraw and mount page content.
++ */
+ export const collectEmbedPreviews = (
+   previous: EmbedPreviews,
+   elements: readonly NonDeletedExcalidrawElement[],
+   provider: EmbedPreviewProvider | null | undefined,
+   zoom: number,
+   isLive: (id: ExcalidrawElement["id"]) => boolean,
++  keep = false,
+ ): EmbedPreviews => {
+   if (!provider) {
+     return NO_EMBED_PREVIEWS;
+@@ -46,7 +51,8 @@ export const collectEmbedPreviews = (
+     if (element.type !== "embeddable" || isLive(element.id)) {
+       continue;
+     }
+-    const preview = provider(element, zoom);
++    const preview =
++      (keep && previous.get(element.id)) || provider(element, zoom);
+     if (preview) {
+       next.set(element.id, preview);
+       same &&= previous.get(element.id) === preview;
+diff --git a/packages/excalidraw/renderer/staticScene.ts b/packages/excalidraw/renderer/staticScene.ts
+index e65720e..d84d7d7 100644
+--- a/packages/excalidraw/renderer/staticScene.ts
++++ b/packages/excalidraw/renderer/staticScene.ts
+@@ -48,6 +48,11 @@ import {
+   snapScrollToDevicePixels,
+ } from "./helpers";
+ 
++import {
++  finishSheetDraw,
++  startSheetDraw,
++} from "@excalidraw/element/imageSheet"; // zsviczian -- thousands of small images
++
+ import { drawEmbedPreview } from "./embedPreviews"; // zsviczian -- tiny embeds
+ import {
+   beginStaticSceneRegion,
+@@ -505,6 +510,8 @@ const _renderStaticScene = ({
+   const isLiveEmbed = (el: NonDeletedExcalidrawElement) =>
+     isIframeLikeElement(el) && !renderConfig.embedPreviews?.has(el.id);
+ 
++  startSheetDraw(isExporting ? 0 : visibleElements.length); // zsviczian
++
+   // Paint visible elements
+   visibleElements
+     .filter((el) => !isLiveEmbed(el))
+@@ -569,6 +576,8 @@ const _renderStaticScene = ({
+       }
+     });
+ 
++  finishSheetDraw(); // zsviczian
++
+   // render embeddables on top
+   visibleElements
+     .filter((el) => isLiveEmbed(el))
+diff --git a/packages/excalidraw/renderer/staticSceneRegions.ts b/packages/excalidraw/renderer/staticSceneRegions.ts
+index 76a12f2..6edfbf6 100644
+--- a/packages/excalidraw/renderer/staticSceneRegions.ts
++++ b/packages/excalidraw/renderer/staticSceneRegions.ts
+@@ -100,7 +100,8 @@ let epoch = 0;
+ 
+ /** Above this share of the canvas a full redraw is simpler and no slower. */
+ const MAX_COVERAGE = 0.6;
+-const MAX_RECTS = 24;
++/** Each visible element is compared with each of these in every frame. */
++const MAX_RECTS = 8;
+ /** Beyond this magnification a zoom gesture draws the scene again, sharply. */
+ const MAX_STRETCH = 4.1;
+ /**
+@@ -219,6 +220,15 @@ const getPaddedBounds = (
+   return [x1 - pad, y1 - pad, x2 + pad, y2 + pad];
+ };
+ 
++const getArea = ([x1, y1, x2, y2]: DeviceRect) => (x2 - x1) * (y2 - y1);
++
++const unite = (a: DeviceRect, b: DeviceRect): DeviceRect => [
++  Math.min(a[0], b[0]),
++  Math.min(a[1], b[1]),
++  Math.max(a[2], b[2]),
++  Math.max(a[3], b[3]),
++];
++
+ const sameSettings = (a: readonly unknown[], b: readonly unknown[]) =>
+   a.length === b.length && a.every((value, i) => Object.is(value, b[i]));
+ 
+@@ -489,9 +499,9 @@ export const updateStaticSceneRegion = (
+       Math.min(height, Math.ceil(y2)),
+     ] as const;
+     if (
+-      rect[0] < rect[2] &&
+-      rect[1] < rect[3] &&
+-      !rects.some(
++      rect[0] >= rect[2] ||
++      rect[1] >= rect[3] ||
++      rects.some(
+         (other) =>
+           other[0] <= rect[0] &&
+           other[1] <= rect[1] &&
+@@ -499,8 +509,24 @@ export const updateStaticSceneRegion = (
+           other[3] >= rect[3],
+       )
+     ) {
++      return;
++    }
++    if (rects.length < MAX_RECTS) {
+       rects.push(rect);
++      return;
+     }
++    // Grow the one that needs it least. One box around all of them would be the
++    // whole canvas whenever a row of images scrolls in along two edges.
++    let best = 0;
++    let bestGrowth = Infinity;
++    rects.forEach((other, i) => {
++      const growth = getArea(unite(other, rect)) - getArea(other);
++      if (growth < bestGrowth) {
++        best = i;
++        bestGrowth = growth;
++      }
++    });
++    rects[best] = unite(rects[best], rect);
+   };
+   if (Math.abs(dx) >= width || Math.abs(dy) >= height) {
+     return null;
+@@ -519,35 +545,38 @@ export const updateStaticSceneRegion = (
+       (x2 + next.scrollX) * toDevice,
+       (y2 + next.scrollY) * toDevice,
+     );
+-    if (rects.length > MAX_RECTS) {
+-      const all = rects.splice(0);
+-      add(
+-        Math.min(...all.map((rect) => rect[0])),
+-        Math.min(...all.map((rect) => rect[1])),
+-        Math.max(...all.map((rect) => rect[2])),
+-        Math.max(...all.map((rect) => rect[3])),
+-      );
+-    }
+   }
+-  const area = rects.reduce(
+-    (sum, [x1, y1, x2, y2]) => sum + (x2 - x1) * (y2 - y1),
+-    0,
+-  );
++  const area = rects.reduce((sum, rect) => sum + getArea(rect), 0);
+   if (area > width * height * MAX_COVERAGE) {
+     return null;
+   }
+ 
+-  const elements = visibleElements.filter((element) => {
+-    const [x1, y1, x2, y2] = next.entries.get(element.id)!.bounds;
+-    const left = (x1 + next.scrollX) * toDevice;
+-    const top = (y1 + next.scrollY) * toDevice;
+-    const right = (x2 + next.scrollX) * toDevice;
+-    const bottom = (y2 + next.scrollY) * toDevice;
+-    return rects.some(
+-      (rect) =>
+-        left < rect[2] && right > rect[0] && top < rect[3] && bottom > rect[1],
+-    );
+-  });
++  // in scene coordinates, so that no element has to be converted
++  const areas = rects.map(
++    ([x1, y1, x2, y2]) =>
++      [
++        x1 / toDevice - next.scrollX,
++        y1 / toDevice - next.scrollY,
++        x2 / toDevice - next.scrollX,
++        y2 / toDevice - next.scrollY,
++      ] as const,
++  );
++  const elements = areas.length
++    ? visibleElements.filter((element) => {
++        const { bounds } = next.entries.get(element.id)!;
++        for (const area of areas) {
++          if (
++            bounds[0] < area[2] &&
++            bounds[2] > area[0] &&
++            bounds[1] < area[3] &&
++            bounds[3] > area[1]
++          ) {
++            return true;
++          }
++        }
++        return false;
++      })
++    : [];
+   return { dx, dy, rects, elements, scrolled: !edited && !repainted };
+ };
+ 
+diff --git a/packages/excalidraw/tests/embedPreviews.test.ts b/packages/excalidraw/tests/embedPreviews.test.ts
+index ccf8b5b..862de33 100644
+--- a/packages/excalidraw/tests/embedPreviews.test.ts
++++ b/packages/excalidraw/tests/embedPreviews.test.ts
+@@ -28,6 +28,27 @@ describe("embed previews", () => {
+     expect(provider).toHaveBeenCalledTimes(1);
+   });
+ 
++  it("keeps the previews there are during a zoom gesture", () => {
++    const elements = [embed(), embed()];
++    const image = pixels();
++    const collect = (previous: any, zoom: number, keep: boolean) =>
++      collectEmbedPreviews(
++        previous,
++        elements,
++        ({ id }, zoom) =>
++          zoom < 1 || id === elements[1].id ? image : undefined,
++        zoom,
++        () => false,
++        keep,
++      );
++    const small = collect(NO_EMBED_PREVIEWS, 0.5, false);
++    expect(small.size).toBe(2);
++    expect(collect(small, 2, true)).toBe(small);
++    expect([...collect(small, 2, false).keys()]).toEqual([elements[1].id]);
++    // and one that becomes small during it is added
++    expect(collect(collect(small, 2, false), 0.5, true).size).toBe(2);
++  });
++
+   it("stays the same object until a preview changes", () => {
+     const elements = [embed(), embed()];
+     const images = new Map(elements.map(({ id }) => [id, pixels()]));
+diff --git a/packages/excalidraw/tests/staticSceneRegions.test.ts b/packages/excalidraw/tests/staticSceneRegions.test.ts
+index b064688..84e3c85 100644
+--- a/packages/excalidraw/tests/staticSceneRegions.test.ts
++++ b/packages/excalidraw/tests/staticSceneRegions.test.ts
+@@ -76,6 +76,18 @@ describe("partial static scene redraws", () => {
+     });
+   });
+ 
++  it("does not redraw everything when rows of elements scroll in", () => {
++    const small = (x: number, y: number) => edit(box(x, y), { width: 8, height: 8 });
++    const top = Array.from({ length: 40 }, (_, i) => small(i * 25, -10));
++    const side = Array.from({ length: 40 }, (_, i) => small(-10, i * 25));
++    const middle = small(500, 500);
++    const { render } = scene([middle, ...top, ...side]);
++    render({}, { visible: [middle] });
++    const region = render({ scrollX: 10, scrollY: 10 })!;
++    expect(region.elements).toHaveLength(80);
++    expect(region.elements).not.toContain(middle);
++  });
++
+   it("tells scrolling apart from changed pixels", () => {
+     const element = box(500, 500);
+     const { render, canvas } = scene([element]);

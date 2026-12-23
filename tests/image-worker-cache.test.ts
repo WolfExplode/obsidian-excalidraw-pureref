@@ -218,3 +218,18 @@ test("a detail that is not stored is looked up once, however often it is drawn",
 	assert.deepEqual(jobs, ["a:0"]);
 	cache.dispose();
 });
+
+test("previews that shrank to fit a large Board are stretched a little before detail is made", async () => {
+	const requested: number[] = [];
+	const cache = new WorkerImageCache<ReturnType<typeof bitmap>>(1e9, async request => {
+		requested.push(request.tier); const side = request.tier || request.width; return bitmap(side, side);
+	}, () => {}, error => { throw error; }, 32 * 32 * 4 * 2);
+	cache.setVisible(new Set(["a"]));
+	cache.setBoard(new Map([["a", source], ["b", source]])); await flush();
+	assert.equal(cache.stats().previewSize, 32);
+	assert.equal(cache.get("a", source, 1000, 1000, 48, 48)?.width, 32); await flush();
+	assert.deepEqual(requested, [0, 0]);
+	cache.get("a", source, 1000, 1000, 49, 49); await flush();
+	assert.deepEqual(requested, [0, 0, 128]);
+	cache.dispose();
+});
