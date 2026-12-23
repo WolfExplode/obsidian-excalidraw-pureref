@@ -25,10 +25,8 @@ export interface BoardGestureOptions {
  * Binds every PureRef Board gesture to one window: pack, z-order, opacity,
  * hold-C crop, Alt+Shift flip, Ctrl-drag box deselect, Alt-drag duplicate blocking, Blender-style
  * modal transforms, the Normalize submenu, Find Duplicates, and trimming
- * Cut/Copy/Paste from the context menu. `main.ts` and
- * `popout-manager.ts` both call this instead of wiring each gesture
- * individually, so a Board window and a Popout always get the same set by
- * construction. Order matches the original main.ts wiring.
+ * Cut/Copy/Paste from the context menu. The Transparent editor is a page of its
+ * own, so main.ts binds them there the same way.
  *
  * Returns a single disposer that tears down all of them.
  */

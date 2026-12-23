@@ -2,7 +2,6 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { desanitizeAttachmentName, sanitizeAttachmentName } from "../src/popout-drop-bridge";
 import { localLinkpath } from "../src/board-render";
-import { mirrorViewport } from "../src/excalidraw-view";
 import { importFileMatchesVaultPath } from "../src/import-file-match";
 
 /**
@@ -108,42 +107,5 @@ describe("localLinkpath", () => {
 	it("keeps the full-width characters the drop bridge introduced", () => {
 		// The vault path really contains these, so they must survive resolution.
 		assert.equal(localLinkpath("[[＃温柔甜美.mp4]]"), "＃温柔甜美.mp4");
-	});
-});
-
-/**
- * mirrorViewport seeds a Popout's camera from the main window on first launch.
- * Excalidraw's transform is `viewportPx = (scene + scroll) * zoom`, so matching
- * the CENTRE across two differently-sized windows is what the math must achieve.
- */
-describe("mirrorViewport", () => {
-	/** The scene coordinate sitting at the centre of a view of this size. */
-	const centreOf = (vp: { scrollX: number; scrollY: number; zoom: number }, width: number, height: number) => ({
-		x: width / (2 * vp.zoom) - vp.scrollX,
-		y: height / (2 * vp.zoom) - vp.scrollY,
-	});
-
-	it("keeps the same scene point centred when the target is a different size", () => {
-		const source = { scrollX: -100, scrollY: -50, zoom: 1.5, width: 1200, height: 800 };
-		const target = mirrorViewport(source, 640, 480);
-		const before = centreOf(source, source.width, source.height);
-		const after = centreOf(target, 640, 480);
-		assert.ok(Math.abs(after.x - before.x) < 1e-9, "centre x preserved");
-		assert.ok(Math.abs(after.y - before.y) < 1e-9, "centre y preserved");
-	});
-
-	it("preserves zoom", () => {
-		assert.equal(mirrorViewport({ scrollX: 0, scrollY: 0, zoom: 2.25, width: 100, height: 100 }, 50, 50).zoom, 2.25);
-	});
-
-	it("is an identity when the sizes already match", () => {
-		const source = { scrollX: 17, scrollY: -3, zoom: 0.8, width: 900, height: 600 };
-		assert.deepEqual(mirrorViewport(source, 900, 600), { scrollX: 17, scrollY: -3, zoom: 0.8 });
-	});
-
-	it("treats zoom 0 as 1 rather than dividing by zero", () => {
-		const target = mirrorViewport({ scrollX: 0, scrollY: 0, zoom: 0, width: 200, height: 200 }, 100, 100);
-		assert.equal(target.zoom, 1);
-		assert.ok(Number.isFinite(target.scrollX) && Number.isFinite(target.scrollY));
 	});
 });

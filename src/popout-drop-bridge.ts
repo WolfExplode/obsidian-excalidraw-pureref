@@ -1,21 +1,14 @@
 /**
- * Heals cross-realm drag-and-drop of media into a Popout.
- *
- * A Popout is a separate JavaScript realm, but Excalidraw's importer runs in the
- * main realm and uses `instanceof Blob` / `instanceof ArrayBuffer`. Popout-owned
- * file objects therefore fail its type checks.
+ * Renames dropped files whose names cannot be linked, before Excalidraw imports them.
  *
  * We don't reimplement Excalidraw's import matrix (files, vault links, browser
- * images, .excalidraw payloads, …). Instead we hand Excalidraw objects it
- * recognizes: on a trusted file drop we clone each dropped file into a
- * *main-realm* `File`, rebuild the `DataTransfer`, and re-dispatch the drag
- * sequence so Excalidraw's own pipeline receives main-realm objects.
+ * images, .excalidraw payloads, …). Instead, on a trusted file drop that needs a
+ * new name, we clone each file under that name, rebuild the `DataTransfer`, and
+ * re-dispatch the drag sequence so Excalidraw's own pipeline imports the clones.
  *
- * Scope: only trusted drops carrying `dataTransfer.files` are bridged. Plain
- * string payloads (a browser image's `text/uri-list`, Obsidian's internal
- * drag via the shared `dragManager`) are realm-agnostic and already work, so
- * they pass through untouched. Our own re-dispatched events are `isTrusted:
- * false` and are ignored, so there is no re-entrancy loop.
+ * String payloads (a browser image's `text/uri-list`, Obsidian's internal drag via
+ * the shared `dragManager`) pass through untouched. Our own re-dispatched events
+ * are `isTrusted: false` and are ignored, so there is no re-entrancy loop.
  */
 
 /** Marks the synthetic drag sequence we dispatch, as a second guard beyond isTrusted. */
@@ -56,17 +49,12 @@ export const desanitizeAttachmentName = (name: string): string =>
 	name.replace(/[＃＾［］｜]/g, (ch) => WIKILINK_UNSAFE_REVERSE[ch] ?? ch);
 
 /**
- * @param alwaysBridge When true (a Popout), every trusted file drop is bridged —
- *   the cross-realm clone is mandatory there. When false (the main window, where
- *   Excalidraw's native import already works), we only take over a drop that
- *   carries a filename needing sanitization, and otherwise leave Excalidraw's
- *   path untouched.
+ * Takes over a drop only when a filename needs sanitizing or it holds a PureRef
+ * file. Everything else is left to Excalidraw's native import.
  */
 export function attachPopoutDropBridge(doc: Document, {
-	alwaysBridge = true,
 	onPureRefDrop,
 }: {
-	alwaysBridge?: boolean;
 	/** Return true after opening the choice prompt; link replays the captured drop. */
 	onPureRefDrop?: (event: DragEvent, files: readonly File[], link: () => void) => boolean;
 } = {}): () => void {
@@ -125,11 +113,9 @@ export function attachPopoutDropBridge(doc: Document, {
 		const droppedFiles = Array.from(dt.files);
 		const pureRefOnly = droppedFiles.every((file) => /\.pur$/i.test(file.name));
 
-		// In the main window Excalidraw's native import already works, so only
-		// intervene when a dropped filename actually carries a wikilink-unsafe
-		// character; otherwise fall through to Excalidraw untouched. (Popouts
-		// always bridge — the cross-realm clone is required regardless of name.)
-		if (!pureRefOnly && !alwaysBridge && !droppedFiles.some((file) => sanitizeAttachmentName(file.name) !== file.name)) {
+		// Excalidraw's native import already works, so only intervene when a dropped
+		// filename actually carries a wikilink-unsafe character.
+		if (!pureRefOnly && !droppedFiles.some((file) => sanitizeAttachmentName(file.name) !== file.name)) {
 			return;
 		}
 
@@ -179,7 +165,7 @@ export function attachPopoutDropBridge(doc: Document, {
 			);
 			return;
 		}
-		if (!alwaysBridge && !droppedFiles.some((file) => sanitizeAttachmentName(file.name) !== file.name)) return;
+		if (!droppedFiles.some((file) => sanitizeAttachmentName(file.name) !== file.name)) return;
 		// Take over from Excalidraw's (about-to-fail) native handler.
 		event.preventDefault();
 		event.stopImmediatePropagation();

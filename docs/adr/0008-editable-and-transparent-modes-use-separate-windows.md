@@ -1,8 +1,11 @@
 ---
-status: accepted
+status: superseded
 ---
 
 # Editable and transparent modes use separate windows
+
+> Superseded by [ADR 0019](0019-transparent-editor.md): one window is now both
+> transparent and editable, and the two modes described here were removed.
 
 A live editable Excalidraw Board and a genuinely transparent native surface cannot currently be combined reliably within Obsidian's Popout construction path. The attempted renderer, BrowserWindow, BaseWindow, and WebContentsView routes are recorded in ADR 0007 and [`transparent-popout-investigation.md`](../investigations/transparent-popout-investigation.md).
 

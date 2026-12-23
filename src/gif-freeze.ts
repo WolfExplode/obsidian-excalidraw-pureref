@@ -65,7 +65,7 @@ function discard(state: State, id: string): void {
 
 /** Below this share of visible pixels, a still would look like a missing GIF. */
 export const EMPTY_COVERAGE = 0.01;
-const PROBE = 32;
+export const PROBE = 32;
 
 export function createProbe(doc: Document): CanvasRenderingContext2D | null {
 	const canvas = doc.createElement("canvas");

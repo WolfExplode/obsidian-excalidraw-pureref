@@ -68,6 +68,13 @@ dropped; deleting the database only costs one slower opening.
 `ImageDecoder` was 1.8 times faster than `createImageBitmap` on a Blob, but was
 rejected: JPEG pixels differed by up to 8/255 and transparent edges by more.
 
+### Attaching to a Board that opens
+
+`attachPerLeafScanner` attaches on Excalidraw's first change after loading, not at the
+next 300 ms retry. Per-image work while opening must not search the whole cache, parse
+URLs, or read pixels back on the main thread: together these took over a second on the
+test Board. Stills for tiny embeds are made in a worker (`src/embed-still-worker.ts`).
+
 ### Embeds coming into view
 
 The first pan after opening stuttered because embeds mount when first seen, and

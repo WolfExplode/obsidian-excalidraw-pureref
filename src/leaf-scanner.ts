@@ -141,8 +141,53 @@ export function attachPerLeafScanner<TState>(
 	// otherwise permanently-unready Excalidraw leaf must not consume one global
 	// budget and prevent a different Board from attaching after it remounts.
 	const retries = new Map<WorkspaceLeaf, { identity: object; attempts: number }>();
+	// Views that are mounted but still loading, each with its own subscription.
+	const loading = new Map<LeafScannerApi, () => void>();
 	let disposed = false;
 	let retryTimer: number | null = null;
+	let mountFrame = 0;
+
+	const stopWaiting = () => {
+		window.cancelAnimationFrame(mountFrame);
+		mountFrame = 0;
+		for (const unsubscribe of loading.values()) {
+			try {
+				unsubscribe();
+			} catch {
+				/* view already torn down */
+			}
+		}
+		loading.clear();
+	};
+
+	/**
+	 * Attach as soon as the view is ready, instead of at the next retry: until then
+	 * a Board that is opening lacks everything this plugin adds. Excalidraw reports
+	 * a loaded scene as a change. A mounted API is not announced, so look for that
+	 * once per frame, for as long as a retry is due. The retry itself stays, for
+	 * hidden windows (which have no frames) and for whatever else `setup` waits on.
+	 */
+	const waitFor = (leaves: WorkspaceLeaf[]) => {
+		const unmounted: WorkspaceLeaf[] = [];
+		for (const leaf of leaves) {
+			const api = getLeafScannerApi(leaf);
+			if (!api) {
+				unmounted.push(leaf);
+			} else if (isLeafStillLoading(leaf) && !loading.has(api)) {
+				loading.set(api, api.onChange(() => {
+					// Not during Excalidraw's own update, which this runs in.
+					if (!isLeafStillLoading(leaf)) queueMicrotask(reconcile);
+				}));
+			}
+		}
+		const look = () => {
+			mountFrame = 0;
+			if (disposed || retryTimer == null) return;
+			if (unmounted.some((leaf) => getLeafScannerApi(leaf))) reconcile();
+			else mountFrame = window.requestAnimationFrame(look);
+		};
+		if (unmounted.length > 0) mountFrame = window.requestAnimationFrame(look);
+	};
 
 	const release = (leaf: WorkspaceLeaf) => {
 		const state = states.get(leaf);
@@ -227,6 +272,7 @@ export function attachPerLeafScanner<TState>(
 	const reconcile = () => {
 		if (disposed) return;
 		prune();
+		stopWaiting();
 		const pendingRetries: Array<{ leaf: WorkspaceLeaf; identity: object; attempts: number }> = [];
 		plugin.app.workspace.iterateAllLeaves((leaf) => {
 			if (!isExcalidrawLeaf(leaf)) return;
@@ -259,6 +305,7 @@ export function attachPerLeafScanner<TState>(
 				reconcile();
 			}, READY_RETRY_MS);
 		}
+		if (retryTimer != null) waitFor(pendingRetries.map(({ leaf }) => leaf));
 	};
 
 	const handle: LeafScannerHandle<TState> = {
@@ -284,6 +331,7 @@ export function attachPerLeafScanner<TState>(
 	return () => {
 		disposed = true;
 		if (retryTimer != null) window.clearTimeout(retryTimer);
+		stopWaiting();
 		for (const dispose of disposers) {
 			try {
 				dispose();

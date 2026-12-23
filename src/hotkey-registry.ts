@@ -35,35 +35,27 @@ export interface HotkeyActionDef {
  */
 export const HOTKEY_ACTIONS: readonly HotkeyActionDef[] = [
 	{
-		id: "toggle-popout",
-		name: "Toggle PureRef popout",
-		desc: "Open/close the PureRef-style popout for the active Board.",
+		id: "toggle-transparent-editor",
+		name: "Toggle transparent editor",
+		desc: "Move the active Board into a transparent window that stays fully editable, or save it and bring it back. The window runs a second copy of Obsidian, so it uses more memory than a normal tab.",
 		kind: "key",
-		commandId: "toggle-pureref-popout",
-		default: [{ modifiers: [], key: "F11" }],
-	},
-	{
-		id: "toggle-readonly-transparent",
-		name: "Toggle transparent reference mode",
-		desc: "Switch between the editable popout and the read-only always-on-top transparent window.",
-		kind: "key",
-		commandId: "toggle-readonly-transparent-prototype",
+		commandId: "toggle-transparent-editor",
 		default: [{ modifiers: [], key: "F10" }],
 	},
 	{
 		id: "opacity-decrease",
 		name: "Decrease opacity",
-		desc: "With elements selected, decrease their opacity by 10%. With no selection in a focused popout, decreases the whole window's opacity by 5% instead.",
+		desc: "With elements selected, decrease their opacity by 10%. With no selection in the transparent editor, decreases the whole window's opacity by 5% instead.",
 		kind: "key",
-		commandId: "decrease-pureref-popout-opacity",
+		commandId: "decrease-transparent-editor-opacity",
 		default: [{ modifiers: ["Ctrl"], key: "-" }],
 	},
 	{
 		id: "opacity-increase",
 		name: "Increase opacity",
-		desc: "With elements selected, increase their opacity by 10%. With no selection in a focused popout, increases the whole window's opacity by 5% instead.",
+		desc: "With elements selected, increase their opacity by 10%. With no selection in the transparent editor, increases the whole window's opacity by 5% instead.",
 		kind: "key",
-		commandId: "increase-pureref-popout-opacity",
+		commandId: "increase-transparent-editor-opacity",
 		default: [{ modifiers: ["Ctrl"], key: "=" }],
 	},
 	{

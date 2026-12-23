@@ -44,6 +44,18 @@ export class ExcalidrawPureRefSettingTab extends PluginSettingTab {
 					})),
 			},
 			{
+				name: "Keep the transparent editor ready",
+				desc: "Start its window hidden in the background while a Board is open in a tab, so that it opens faster. Uses the memory of a second Obsidian window for that time.",
+				aliases: ["transparent editor", "opening speed", "startup", "memory", "standby"],
+				render: (setting: Setting) => setting.addToggle(toggle => toggle
+					.setValue(this.plugin.transparentEditorStandby.getEnabled())
+					.onChange(async enabled => {
+						try { await this.plugin.transparentEditorStandby.setEnabled(enabled); }
+						catch (error) { new Notice(`Could not save the transparent editor preference: ${String(error)}`); }
+						this.update();
+					})),
+			},
+			{
 				type: "group",
 				heading: "Hotkeys",
 				items: [
@@ -64,11 +76,10 @@ export class ExcalidrawPureRefSettingTab extends PluginSettingTab {
 				],
 			},
 			{
-				name: "Forget remembered popout positions",
+				name: "Forget remembered window positions",
 				desc:
-					"Clears every Board's saved popout window position/size (per CONTEXT.md's geometry-persistence " +
-					"contract). Popouts will reopen at Obsidian's default position next time.",
-				aliases: ["reset popout geometry", "clear popout position"],
+					"Clears every Board's saved position, size, and view in the transparent editor.",
+				aliases: ["reset window geometry", "clear window position", "transparent editor"],
 				render: (setting: Setting) => {
 					setting.addButton((button) =>
 						button

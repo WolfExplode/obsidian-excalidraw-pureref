@@ -27,7 +27,10 @@ export type ImageSource = ImageContent | string;
 /** Names this version of the file. */
 export function imageFileKey(source: ImageSource): string | undefined {
 	if (typeof source === "string") return undefined;
-	const { pathname, search } = new URL(source.url);
+	// Parsing is slow for the thousands of images of a large Board, and changes
+	// nothing about a URL that is already in this form.
+	const plain = /^[a-z]+:\/\/[\w-]+((?:\/(?!\.)(?:[\w\-.~!$&()*+,;=:@]|%(?!2e)[\da-f]{2})*)+)(\?\d+)$/i.exec(source.url);
+	const [pathname, search] = plain ? plain.slice(1) : (({ pathname, search }) => [pathname, search])(new URL(source.url));
 	return search ? `${source.byteLength}|${pathname}${search}` : undefined;
 }
 

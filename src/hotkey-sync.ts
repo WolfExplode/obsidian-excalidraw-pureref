@@ -60,7 +60,7 @@ export function getCommandName(app: App, id: string): string {
 
 /**
  * Pushes every registry action backed by a real Obsidian command (toggle
- * popout/readonly, opacity ±, export) into Obsidian's hotkeyManager, so the
+ * transparent editor, opacity ±, export) into Obsidian's hotkeyManager, so the
  * plugin's own settings UI is the single source of truth for their bindings
  * instead of Settings → Hotkeys. Safe to call repeatedly (on load and on
  * every HotkeyStore change); a HotkeyManager shape change is swallowed so a

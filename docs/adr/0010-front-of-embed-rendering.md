@@ -20,9 +20,6 @@ render pipeline.
 - Editable Boards use a transparent DOM canvas above embeddables. It paints
   Excalidraw-emitted paths in their emitted styles, draws text, and blits images
   because their pixels exist only on Excalidraw's canvas.
-- The read-only transparent window uses the same candidates in a second
-  Excalidraw SVG export, clipped to the embeddable regions and placed above its
-  media overlays.
 - Integration stays on the public runtime surfaces exposed by the installed
   Excalidraw plugin, following ADR 0001.
 
@@ -37,12 +34,11 @@ persisted setting.
   placement is recomputed where stored label coordinates can be stale.
 - Framed elements are excluded because reproducing Excalidraw's frame clipping
   rules is outside the current scope.
-- Each surface uses one flat layer above all embeddables. Interleaved depths
+- The overlay is one flat layer above all embeddables. Interleaved depths
   across multiple embeddables can therefore render incorrectly.
 - Image candidates retain the compositing limitations of copying pixels from
   Excalidraw's opaque canvas. Vector and text candidates are drawn directly.
-- The editable overlay runs only while candidates exist. The read-only layer is
-  a snapshot, like the rest of that window.
+- The editable overlay runs only while candidates exist.
 
 Detailed eligibility, painting, label placement, and rendering limitations live
 in [Front-of-embed rendering](../behavior/front-of-embed-rendering.md).

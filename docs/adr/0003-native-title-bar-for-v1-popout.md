@@ -1,8 +1,11 @@
 ---
-status: accepted
+status: superseded
 ---
 
 # Editable Popout keeps its native title bar
+
+> Superseded by [ADR 0019](0019-transparent-editor.md): the plugin no longer opens
+> Obsidian Popouts.
 
 The editable Popout uses Obsidian's `openPopoutLeaf()` and retains its native title bar. The title bar provides reliable movement, focus, resizing, and recovery for the mode in which the user is actively editing a Board.
 

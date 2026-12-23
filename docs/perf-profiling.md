@@ -1,8 +1,8 @@
 # Performance profiling via the Obsidian DevTools MCP
 
 How to measure real interaction cost (not guesses from reading code) across
-this plugin's windows -- the main Obsidian window, an editable PureRef popout,
-and the read-only transparent-proto.html window -- using the
+this plugin's windows -- the main Obsidian window and the Transparent editor --
+using the
 `obsidian-devtools-mcp` server's window probes.
 
 Use this before believing a "this is unoptimized" claim about a hot path.
@@ -15,13 +15,8 @@ board-render.ts's uncached SVG export measured 45-220ms/call and was real.
 
 ## Why window probes, not `obsidian_execute_js`
 
-A PureRef Board can open three separate renderer realms with independent
-`document`s: the main Obsidian window, an editable popout
-(`popout-manager.ts`), and a transparent read-only window
-(`transparent-proto.html`). The editable popout is destroyed and recreated
-only when fully closed (hidden/shown across F10 read/edit toggles instead --
-see `popout-manager.ts:285-347`); the read-only window is destroyed and
-**recreated on every single F10 toggle**.
+The main Obsidian window and the Transparent editor are separate renderers with
+independent `document`s. The Transparent editor is **recreated on every open**.
 
 `obsidian_execute_js` targets one specific CDP target at call time. Pasting a
 profiler into a window that gets destroyed on the very interaction you're
@@ -38,22 +33,17 @@ without re-pasting anything.
    `launch-obsidian-debug.ps1` / `.bat` in the repo root).
 2. `obsidian_connect`, then `obsidian_set_toolset({ toolset: "full" })` --
    window probes live in `full` because they use `evaluateMain`.
-3. Install the two probes below once per debugging session.
+3. Install the probe below once per debugging session.
 4. Interact with the plugin normally (or ask a human to).
 5. `obsidian_list_targets` to find each window's current `targetId`, then
    `obsidian_read_probe({ id, targetId })` per window.
 
-## Probe A -- Obsidian renderer windows (main window + editable popout)
+## Probe A -- Obsidian renderer windows (main window + Transparent editor)
 
-**Omit `urlPattern`** (match every window). The editable popout's
-`location.href` stays `"about:blank"` for its entire lifetime -- it never
-navigates to a real `app://` URL, `window.app` is just injected into the
-blank page -- so a pattern like `"app://obsidian\\.md"` silently misses it
-and only matches the main window. The installer below self-guards with
-`if (!window.app) return () => {}`, so matching every window is safe --
-worker targets are never real `BrowserWindow`s and can't receive it anyway.
+Both windows load `app://obsidian.md/index.html`. The installer below guards itself
+with `if (!window.app) return () => {}`, so matching every window is safe.
 
-One call now covers both the main window and the editable popout. Wraps
+One call covers both windows. Wraps
 `ExcalidrawAutomate.createSVG` (including the fresh instance
 `board-render.ts` gets from `getAPI()` on every render -- wrapping only the
 singleton misses that call entirely), tracks workspace lifecycle events, and
@@ -123,50 +113,20 @@ obsidian_install_window_probe({
 })
 ```
 
-## Probe B -- the read-only prototype window
-
-`transparent-proto.html` has no `window.app` (it's a bare HTML page, not an
-Obsidian renderer) and is torn down and rebuilt on every F10 toggle, so it
-needs its own probe with its own URL match:
-
-```
-obsidian_install_window_probe({
-  id: "epr-perf-proto",
-  urlPattern: "transparent-proto\\.html",
-  installer: `(emit) => {
-    emit({ label: "proto-window-script-loaded", readyState: document.readyState });
-    let obs = null;
-    const attach = () => {
-      const viewport = document.getElementById("viewport");
-      if (!viewport) { emit({ label: "proto-viewport-missing" }); return; }
-      obs = new MutationObserver(() => {
-        const svg = viewport.querySelector("svg");
-        emit({ label: "proto-viewport-content-set", hasSvg: !!svg, childCount: viewport.children.length });
-      });
-      obs.observe(viewport, { childList: true });
-    };
-    if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", attach, { once: true });
-    else attach();
-    return () => obs?.disconnect();
-  }`
-})
-```
-
 ## Reading results
 
 Each matched window keeps its own independent event buffer -- `epr-perf` on
-the main window is a different buffer from `epr-perf` on the editable popout,
+the main window is a different buffer from `epr-perf` on the Transparent editor,
 even though they share an id. Correlate timing across windows using each
 event's `timestamp`/`lastTimestamp` (wall-clock `Date.now()`, comparable
 across targets) rather than `performance.now()`, which is per-renderer.
 
 ```
 obsidian_list_targets                      # find each window's current targetId
-obsidian_read_probe({ id: "epr-perf", targetId: "<main or popout target>" })
-obsidian_read_probe({ id: "epr-perf-proto", targetId: "<proto target, if currently open>" })
+obsidian_read_probe({ id: "epr-perf", targetId: "<target>" })
 ```
 
-The read-only window's targetId changes on every F10 toggle (new window, new
+The Transparent editor's targetId changes on every F10 toggle (new window, new
 CDP target) -- re-run `obsidian_list_targets` after each toggle rather than
 reusing a cached id.
 

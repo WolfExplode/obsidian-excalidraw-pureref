@@ -34,15 +34,23 @@ _Avoid_: Image save (omits the registries and Board commit), canvas mutation
 (omits the cross-store lifecycle)
 
 **Front-of-embed rendering**:
-The host plugin's behavior of making a non-embeddable element (an image, a drawn shape, text) visually appear in front of an embeddable element it overlaps, driven by the same scene z-order that Bring to Front/Send to Back already control. Works around Excalidraw rendering embeddables above everything else regardless of z-order — on its canvas, and again in its SVG export. One name, one candidate set, two mechanisms: the editable surfaces mask and blit the canvas, the read-only window stacks a second clipped export.
-_Avoid_: Overlay (already means the separate transparent Popout surface in this project), always-on-top layer
+The host plugin's behavior of making a non-embeddable element (an image, a drawn shape, text) visually appear in front of an embeddable element it overlaps, driven by the same scene z-order that Bring to Front/Send to Back already control. Works around Excalidraw rendering embeddables above everything else regardless of z-order.
+_Avoid_: Overlay (too generic), always-on-top layer
+
+**Transparent editor**:
+The always-on-top, transparent, frameless window that presents exactly one editable Board. It runs a second Obsidian page. While a Board is there, it is not live in any tab. See ADR 0019.
+_Avoid_: Popout, overlay, PureRef mode
+
+**Standby window**:
+A Transparent editor window that was started ahead of time. It is hidden and holds no Board yet.
+_Avoid_: Preloaded Board, background editor
 
 **Popout**:
-An always-on-top secondary OS window that presents exactly one Board. A Popout is distinct from the Board's view in the main Obsidian window.
-_Avoid_: Window (too generic), tab, PureRef mode
+A secondary window that Obsidian itself opens for a tab ("Move to new window"). It is opaque, and this plugin does not open any.
+_Avoid_: Using it for the Transparent editor
 
-**Popout opacity**:
-The overall visibility of a Popout as a single surface, including its Board and every visual element inside it. It is independent of an individual image or drawing element's opacity.
+**Window opacity**:
+The overall visibility of the Transparent editor as a single surface, including its Board and every visual element inside it. It is independent of an individual image or drawing element's opacity.
 
 **Plugin settings tab**:
 The host plugin's entry in Obsidian Settings.

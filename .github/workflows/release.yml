@@ -43,8 +43,8 @@ jobs:
           subject-path: |
             main.js
             styles.css
-            transparent-proto.cjs
-            transparent-proto.html
+            transparent-editor.cjs
+            transparent-editor-preload.cjs
 
       - name: Create release
         env:
@@ -55,4 +55,4 @@ jobs:
             --title "$TAG" \
             --draft \
             --generate-notes \
-            main.js manifest.json styles.css transparent-proto.cjs transparent-proto.html
+            main.js manifest.json styles.css transparent-editor.cjs transparent-editor-preload.cjs

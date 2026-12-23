@@ -5,7 +5,7 @@
 This file covers how to build, test, and debug the plugin. It is not the whole
 record.
 
-- [CONTEXT.md](CONTEXT.md) — the project's vocabulary. Board, Popout, host plugin,
+- [CONTEXT.md](CONTEXT.md) — the project's vocabulary. Board, Transparent editor, host plugin,
   and Excalidraw canvas are defined terms with names this project deliberately
   avoids. Use them in code, comments, and commit messages.
 - [docs/README.md](docs/README.md) — routes to behavior guides, integration
@@ -59,26 +59,25 @@ renderer code for windows created after it. Two categories fall outside that, an
 both fail the same silent way — the rebuilt `main.js` is correct, but the running
 app keeps the old behavior, which is indistinguishable from "the fix didn't work."
 
-- **Main-process `.cjs` helpers.** `transparent-proto.cjs` is loaded through
+- **Main-process `.cjs` helpers.** `transparent-editor.cjs` is loaded through
   `@electron/remote.require` and lives in the *main* process require cache, which
   a renderer-side reload never clears. It self-evicts: the helper exports
   `__evictFromCache()` (`delete require.cache[__filename]`, which runs in main,
-  where the deletion actually takes effect) and `src/transparent-proto.ts` calls
+  where the deletion actually takes effect) and `src/transparent-editor.ts` calls
   it on the stale module before re-requiring. Ordinary `.cjs` edits therefore do
   apply on reload — but a change to the eviction machinery itself cannot bootstrap
   itself, and needs one full Obsidian restart.
-- **Handlers attached to an already-open Popout**, such as
-  `src/popout-drop-bridge.ts`. The Popout document outlives the reload and the
-  window-open/finalize timing desyncs, so re-attachment is unreliable. Restart
-  Obsidian (`launch-obsidian-debug.ps1`) when testing Popout-window handler
-  changes rather than trusting a reload.
+- **An open Transparent editor.** It is a separate Obsidian page with its own copy
+  of the plugin. A reload saves and closes it; open it again to get the new build.
+  In that window `.obsidian` is read-only (ADR 0019), so nothing there can save
+  settings or plugin data.
 
 Do not confirm main-process state by reading it back through the
 `@electron/remote` proxy — it returns stale snapshots and proxy stubs, and has
 produced false negatives. Verify functionally instead: change an exported value,
 reload, read it back.
 
-Note also that `.cjs` and `.html` assets are not bundled by esbuild. They must sit
+Note also that `.cjs` assets are not bundled by esbuild. They must sit
 next to `main.js` in the plugin directory (the repository root) to resolve through
 `manifest.dir` at runtime.
 
@@ -112,7 +111,7 @@ somewhere less frequent and harder to reproduce.
 
 Before reaching for a timer, find the actual data condition the fix depends
 on and poll or check *that* instead. Concrete case: the Popout "stuck loading
-scene" fix (`finalizeCanvasWhenReady` in `src/popout-manager.ts`) first shipped
+scene" fix (in the since-removed `src/popout-manager.ts`) first shipped
 with a 300ms settle window before trusting a "canvas ready" reading, on the
 assumption that Excalidraw's scene elements might populate a beat after its
 API does. A live repro (2026-07-29, MCP-attached listener per the section

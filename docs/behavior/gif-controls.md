@@ -6,8 +6,8 @@ Stepping, scrubbing, and extraction pause playback. Extract saves the displayed
 full-resolution frame as a PNG in the configured attachment location and inserts
 it beside the GIF in one undoable Excalidraw Automate operation.
 
-The controls attach through the shared per-leaf scanner in the main window and
-editable Popouts. Chromium's native ImageDecoder composites GIF frames (including
+The controls attach through the shared per-leaf scanner in the normal view and
+the Transparent editor. Chromium's native ImageDecoder composites GIF frames (including
 disposal and transparency); each decoded frame is closed immediately after
 drawing. No full-animation bitmap cache is retained. A temporary canvas inside
 the native embeddable retains upstream placement, opacity, clipping, and z-order.
@@ -16,7 +16,7 @@ The original GIF is unchanged. Playback loops with the GIF's frame durations.
 Playback state is per open view and is not written to the Board. Deselecting hides
 the toolbar but retains the paused frame or controlled playback until the view
 closes. Unloading the host plugin restores the native GIF image. Image elements,
-remote GIFs, multi-selection, and the F10 read-only window do not expose controls.
+remote GIFs, and multi-selection do not expose controls.
 An unavailable native decoder leaves the original image visible and shows a Notice.
 
 New extracted images use upstream Excalidraw Automate to register and persist
@@ -35,8 +35,8 @@ The largest always plays, and so does a GIF that is selected on its own, hovered
 as an active embed, or already under the GIF controls. Zooming in leaves fewer
 GIFs on screen, so they resume. A GIF of at most 64 px on screen is drawn as a still
 on the canvas instead; see [ADR 0018](../adr/0018-large-boards.md). Nothing is written to the Board, and unloading
-the plugin restores native playback. Animated WebP/APNG, remote GIFs and the F10
-read-only window are not limited.
+the plugin restores native playback. Animated WebP/APNG and remote GIFs
+are not limited.
 
 Measured on a Board with 178 visible GIFs (40 MP): 3,698 frames decoded in four
 seconds, using 13 CPU-seconds, with the main thread waiting on commits for 37% of

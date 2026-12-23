@@ -68,6 +68,9 @@ export class WorkerImageCache<T extends ProxyBitmap> {
 		return false;
 	}
 	private replaceSource(fileId: string, source?: ImageSource): void {
+		// Everything below belongs to a known file, and searching for it takes time
+		// proportional to the Board: too much for each image of a Board being opened.
+		if (source && !this.sources.has(fileId)) { this.sources.set(fileId, source); return; }
 		this.desiredDetail.delete(fileId);
 		const retired: T[] = [];
 		for (const [key, entry] of this.entries) if (entry.fileId === fileId) {

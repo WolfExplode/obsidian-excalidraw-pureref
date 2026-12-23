@@ -1,7 +1,7 @@
 # Board activity feedback
 
 Lengthy host-plugin operations show a spinner and an operation label in the
-lower-right corner of the target Board, including editable Popouts. The indicator
+lower-right corner of the target Board, including the Transparent editor. The indicator
 does not intercept input. Separate concurrent operations retain their own labels.
 
 PureRef imports (commands and drops), PureRef and selected-media exports,

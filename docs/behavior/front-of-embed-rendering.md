@@ -4,20 +4,12 @@
 
 Applies to every non-embeddable element type (freedraw, arrow, line,
 rectangle, ellipse, diamond, text, image) against every embeddable type (video,
-PDF, markdown embed, web iframe), in the main Obsidian view, the editable
-Popout, **and the read-only transparent window**. See
+PDF, markdown embed, web iframe), in the main Obsidian view and the Transparent
+editor. See
 [ADR 0010](../adr/0010-front-of-embed-rendering.md) for why this is built as a
 plugin-owned mechanism rather than a patch to Excalidraw's render pipeline, and
 [excalidraw-embeddable-z-order-limitation.md](../integrations/excalidraw-embeddable-z-order-limitation.md)
 for the upstream root cause this works around.
-
-The editable surfaces and the read-only window reach the same result by
-different means, because they are different kinds of surface: one is a live
-canvas, the other a static SVG export with live media laid over it. Everything
-up to "The read-only transparent window" describes the editable surfaces; that
-section covers the read-only window on its own terms. **The candidate set —
-which elements render in front — is shared**, so a Board looks the same either
-side of the F10 switch.
 
 ## Problem this solves
 
@@ -266,86 +258,10 @@ The position depends on the arrow's `points` parity:
   generation is the real library, and the only hand-written part is standard
   math.
 
-## The read-only transparent window
-
-The read-only window (F10) has no Excalidraw canvas at all. It displays a static
-SVG export of the Board, with live `<video>`/`<img>` overlays placed over the
-regions local-media embeddables export to (see `board-render.ts`). So z-order
-breaks there for two reasons that have nothing to do with the canvas one:
-Excalidraw's SVG exporter renders iframe-like elements in a second pass after
-every other element (`renderSceneToSvg`'s "render embeddables on top"), and
-this plugin's own media overlays are appended after the SVG, so a playing video
-covers the whole Board regardless.
-
-**The mechanism: a second export, clipped.** The candidates
-(`planFrontOfEmbedCandidates`, the same set the editable view uses) are
-exported a second time into their own SVG —
-`ea.copyViewElementsToEAforEditing(candidates, true)` followed by `createSVG()`
-with no template path — and that layer is appended last inside `#viewport`,
-above both the base SVG and every media overlay. Nothing is approximated: it is
-Excalidraw's own renderer drawing the same elements at vector resolution.
-
-- **It is clipped to the embeddables.** The base export already drew these
-  elements, so an unclipped second copy would paint every one of them twice —
-  invisible for an opaque element, but a semi-transparent one would composite
-  against itself, and a candidate would cover any later element it overlaps
-  away from the embeddable. Clipped, the two copies own disjoint regions. The
-  clip rectangles are the same rotation-aware AABBs (`elementAABB`) the overlap
-  test used to admit the candidate, so the clip can never be tighter than the
-  test.
-- **Positioned by its own bounding box.** Each export is normalized to its
-  content's bounds and records no absolute position, so the layer ships the
-  scene coordinate its local (0,0) maps to, exactly as the base SVG ships
-  `minX`/`minY` (`ea.getBoundingBox` is the same bounds math the exporter
-  uses).
-- **Its ids are namespaced.** Both layers go into the same document, and an
-  export names its masks and clip paths after the element ids they belong to —
-  so the layers, which by design share elements, would collide on
-  `userSpaceOnUse` mask ids that `url(#id)` resolves to the first match for.
-- **Images come from the live view.** `copyViewElementsToEAforEditing`'s
-  `copyImages` pulls each image candidate's binary out of the view's loaded
-  scene files, which is why the layer is rendered while the editable Popout is
-  still alive rather than from the file on disk.
-- **Web embeds are covered too.** An absolutely-positioned sibling appended
-  after the SVG paints above a live `<iframe>` inside a `foreignObject`, so
-  annotations land in front of a YouTube embed as readily as in front of a
-  video file.
-- **It costs nothing on a Board with no candidates.** No candidates, no second
-  export, no layer in the payload.
-
-This is deliberately not the mask-and-blit mechanism ported (there is no canvas
-to blit from), and deliberately not surgery on the single existing export
-(moving embeddable nodes back to their z-order position) — that would need a
-node→element mapping the export doesn't publish, re-derived from render-order
-rules (mask siblings, frame double-nodes, link-wrapper `<a>` tags) that are
-liable to break silently on an upstream change.
-
-**Two limitations of the editable mechanism don't apply here.** There is no rim
-of scene background, because nothing is copied from an opaque canvas — the layer
-is transparent everywhere the elements aren't. And a semi-transparent or
-hachure-filled element composites against the *embed*, showing the video through
-it, because its only copy over the embeddable is drawn over the media itself.
-
-**What it inherits, and what is new:**
-
-- Interleaved depths are wrong the same way (see "Known limitations"): the layer
-  is one flat surface above every embeddable, and the clip is the union of them
-  all.
-- The shared candidate rules' remaining bail-out still earns its keep even
-  though nothing is masked: a framed element re-exported without its frame
-  would lose the frame's clip. A bound or elbowed arrow is fine re-exported
-  alone — see "Deliberate scope cuts" above.
-- A candidate stroke that crosses an embeddable's edge is drawn as two clipped
-  halves that meet there, each antialiased against transparency, so the seam can
-  read a hair light under magnification. Not dilated to hide it: overlapping the
-  two copies instead is what the clip exists to prevent.
-- The layer is a snapshot taken when read-only mode opens, like the rest of the
-  read-only Board. Nothing in that window updates live.
-
 ## Known limitations
 
-- **Multiple embeddables at interleaved depths aren't correctly represented** —
-  on every surface. Each mechanism is a single flat layer rendered above *every*
+- **Multiple embeddables at interleaved depths aren't correctly represented.**
+  The overlay is a single flat layer rendered above *every*
   embeddable, not one sliced in at each embeddable's actual depth. An element
   meant to sit in front of one embeddable but behind another (e.g. `Embed A
   (back) → Image X → Embed B (front)`) will incorrectly render above both.

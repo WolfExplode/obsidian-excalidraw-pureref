@@ -1,7 +1,7 @@
 import type ExcalidrawPureRefPlugin from "../main";
 import { isTinyEmbed, placeMedia, previewSize } from "./embed-preview-policy";
 import { getExcalidrawApi, findEmbed, type ExcalidrawApi, type SceneElement } from "./excalidraw-view";
-import { coverage, createProbe, EMPTY_COVERAGE } from "./gif-freeze";
+import { EmbedStillWorker } from "./embed-still-worker";
 import { attachPerLeafScanner } from "./leaf-scanner";
 import { SceneRevision } from "./scene-revision";
 
@@ -33,7 +33,7 @@ function mediaOf(embed: HTMLElement | null): Media | null {
 const isControlled = (media: Media) => !!media.parentElement?.querySelector(":scope > .epr-gif-frame");
 
 async function createPreview(win: Window & typeof globalThis, element: SceneElement, media: Media,
-	probe: CanvasRenderingContext2D): Promise<ImageBitmap | null> {
+	worker: EmbedStillWorker): Promise<ImageBitmap | null> {
 	const inner = media.closest<HTMLElement>(".excalidraw__embeddable-container__inner");
 	const node = media.closest<HTMLElement>(".canvas-node");
 	if (!inner || !node) return null;
@@ -51,20 +51,7 @@ async function createPreview(win: Window & typeof globalThis, element: SceneElem
 	const scaled = await win.createImageBitmap(source, {
 		resizeWidth: Math.max(1, Math.round(draw.width)), resizeHeight: Math.max(1, Math.round(draw.height)), resizeQuality: "medium",
 	});
-	try {
-		if (coverage(probe, scaled) < EMPTY_COVERAGE) return null;
-		const canvas = win.document.createElement("canvas");
-		canvas.width = still.width; canvas.height = still.height;
-		const ctx = canvas.getContext("2d");
-		if (!ctx) return null;
-		ctx.fillStyle = background;
-		ctx.fillRect(0, 0, still.width, still.height);
-		ctx.beginPath();
-		ctx.rect(clip.left, clip.top, clip.width, clip.height);
-		ctx.clip();
-		ctx.drawImage(scaled, draw.left, draw.top, draw.width, draw.height);
-		return await win.createImageBitmap(canvas);
-	} finally { scaled.close(); }
+	return worker.compose(scaled, { width: still.width, height: still.height, background, clip, draw });
 }
 
 /**
@@ -84,6 +71,8 @@ export function attachEmbedPreviews(plugin: ExcalidrawPureRefPlugin): () => void
 			const revision = new SceneRevision();
 			let embeds: SceneElement[] = [];
 			let disposed = false, working = false, raf = 0;
+			/** Only Boards that need a still start a thread for it. */
+			let worker: EmbedStillWorker | null = null;
 
 			const isCurrent = (preview: Preview, element: SceneElement) => preview.media.isConnected &&
 				preview.src === srcOf(preview.media) && preview.shape === shapeOf(element) && !isControlled(preview.media);
@@ -115,15 +104,13 @@ export function attachEmbedPreviews(plugin: ExcalidrawPureRefPlugin): () => void
 				let unpublished = 0;
 				const publish = () => { if (unpublished && !disposed) { unpublished = 0; api.refreshEmbedPreviews?.(); } };
 				try {
-					const probe = createProbe(root.ownerDocument);
-					if (!probe) return;
 					let sliceStart = win.performance.now();
 					for (let job = next(); job && !disposed; job = disposed ? null : next()) {
 						const { element, media } = job;
 						const src = srcOf(media), shape = shapeOf(element), attempt = stateOf(media, element);
 						let bitmap: ImageBitmap | null = null;
-						try { bitmap = await createPreview(win, element, media, probe); }
-						catch (error) { plugin.recordDiagnostic("embed-preview-error", { message: String(error) }); }
+						try { bitmap = await createPreview(win, element, media, worker ??= new EmbedStillWorker(win)); }
+						catch (error) { if (disposed) break; plugin.recordDiagnostic("embed-preview-error", { message: String(error) }); }
 						if (bitmap) {
 							previews.set(element.id, { bitmap, media, src, shape });
 							if (++unpublished >= PUBLISH_COUNT) publish();
@@ -161,6 +148,7 @@ export function attachEmbedPreviews(plugin: ExcalidrawPureRefPlugin): () => void
 				observer.disconnect();
 				root.removeEventListener("load", schedule, true);
 				win.cancelAnimationFrame(raf);
+				worker?.dispose();
 				api.setEmbedPreviewProvider?.(null);
 			} };
 		},

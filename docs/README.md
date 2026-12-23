@@ -12,7 +12,7 @@ find the right context before changing code or investigating behavior.
 | Understand calculation and import feedback | [Board activity](behavior/board-activity.md) | — |
 | Change code that crosses an Obsidian, Excalidraw, Electron, or plugin boundary | [Integrations](integrations/) | The guide for that boundary |
 | Understand a durable architectural or product decision | [ADRs](adr/) | The ADR covering the decision |
-| Understand Popout ownership and lifecycle | [Popout lifecycle](popout-lifecycle.md) | [Window event listeners](integrations/obsidian-window-event-listeners.md) |
+| Understand the Transparent editor window | [ADR 0019](adr/0019-transparent-editor.md) | — |
 | Work with vault images or an Excalidraw image element's `fileId` | [Generated-image lifecycle](integrations/obsidian-excalidraw-generated-images.md) | — |
 | Load a vault file into a `<video>`/`<img>` by URL | [Media URL schemes](integrations/obsidian-media-url-schemes.md) | — |
 | Check whether a rendering quirk is an accepted upstream limitation before investigating it as a bug | [Excalidraw embeddable z-order limitation](integrations/excalidraw-embeddable-z-order-limitation.md), [Excalidraw linear-element canvas offset](integrations/excalidraw-linear-element-canvas-offset.md), [Obsidian Canvas image-embed stretch fix](integrations/obsidian-canvas-image-stretch-fix.md) | — |
@@ -50,13 +50,14 @@ The 2.x export contract is in [ADR 0014](adr/0014-export-board-to-pureref-2x.md)
 | Vault images, generated images, or Excalidraw `fileId` values | [Generated-image lifecycle](integrations/obsidian-excalidraw-generated-images.md) |
 | A shortcut owned by Obsidian or another plugin | [Obsidian hotkey interception](integrations/obsidian-hotkey-interception.md) |
 | Dropped/imported attachment filenames or wikilink-unsafe characters | [Obsidian wikilink-unsafe attachment names](integrations/obsidian-wikilink-attachment-names.md) |
-| Window-, Popout-, or DOM-level event listeners | [Obsidian window event listeners](integrations/obsidian-window-event-listeners.md) and [Popout lifecycle](popout-lifecycle.md) |
+| Window- or DOM-level event listeners | [Obsidian window event listeners](integrations/obsidian-window-event-listeners.md) |
 | The plugin Settings tab or its search indexing | [Obsidian declarative settings](integrations/obsidian-declarative-settings.md) |
-| Local media loaded by URL in any window (`file://` vs `getResourcePath`) | [Media URL schemes](integrations/obsidian-media-url-schemes.md) |
+| Local media loaded by URL | [Media URL schemes](integrations/obsidian-media-url-schemes.md) |
 | Anything that has to land on the pixels Excalidraw drew for a line, arrow, or freedraw | [Excalidraw linear-element canvas offset](integrations/excalidraw-linear-element-canvas-offset.md) |
 | Anything that runs on every frame or every Excalidraw `onChange` | [ADR 0018](adr/0018-large-boards.md) |
 | Pan or zoom performance on Boards with many embeds | [Embeds and `--scene-zoom`](integrations/excalidraw-embed-scene-zoom.md) |
 | Architecture, scope, or product-boundary changes | The relevant [ADR](adr/) before implementation |
+| The Transparent editor, or anything that saves settings or a Board while it is open | [ADR 0019](adr/0019-transparent-editor.md) |
 | Transparent Popouts or `Uncaught illegal access` | The relevant [investigation](investigations/) and its linked ADRs; do not treat experimental routes as current behavior |
 
 ## Reading investigations

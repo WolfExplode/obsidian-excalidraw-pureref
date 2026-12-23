@@ -68,6 +68,14 @@ test("a file version is named by path, modification time and size", () => {
 	assert.equal(imageFileKey("data:image/png;base64,AA"), undefined);
 });
 
+test("a stored preview keeps its key however the URL is read", () => {
+	for (const path of ["C:/Users/me/a%20b.png", "a/./b.png", "a/../b.png", "a/%2e%2e/b.png", "a'b.png", "ä b.png", "a/.hidden.png", "a%E4%B8%AD(1)&x=y.jpg"]) {
+		const url = `app://0a1b2c/${path}?17`;
+		const { pathname, search } = new URL(url);
+		assert.equal(imageFileKey(fileContent("", "image/png", url)), `9|${pathname}${search}`, path);
+	}
+});
+
 test("only files with a size of their own count as measured", () => {
 	assert.deepEqual(measuredSize({ content: { ...fileContent(""), width: 3, height: 2 } }), { width: 3, height: 2 });
 	assert.equal(measuredSize({ content: fileContent("") }), null);

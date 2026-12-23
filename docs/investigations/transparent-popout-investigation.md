@@ -1,5 +1,24 @@
 # Transparent Popout investigation
 
+## Correction — an editable transparent window works (2026-12-23)
+
+The sections below conclude that a live Board cannot run in a window the plugin
+constructs, because there is no URL to load and no way to bootstrap Obsidian there.
+**That conclusion is wrong.** Obsidian's main process opens each vault with a plain
+`new BrowserWindow(...)` and `loadURL("app://obsidian.md/index.html")`. The same page
+starts in a transparent window of ours once two things are provided:
+
+- an answer to the page's `vault` message, which Obsidian answers only for windows it
+  created, and
+- Electron's remote module enabled for the new WebContents.
+
+The v11 finding looked only at the `WorkspaceWindow` constructor. It is right that
+*that* needs a `window.open` reference, but a second Obsidian page does not go through
+it. Desktop captures showed another window through a live Board that could be edited
+and saved. The feature is described in [ADR 0019](../adr/0019-transparent-editor.md).
+
+Everything below about Obsidian's own Popouts still stands: all of them were opaque.
+
 ## Resolution — read-only transparent mode (2026-07-21)
 
 The original goal below (making Obsidian's *editable* popout itself transparent) stayed blocked. It was resolved by a **pivot**: instead of one transparent editable window, F10 swaps the editable PureRef popout for a **separate, genuinely transparent, read-only window** that mirrors the board — and swaps back. This works and is confirmed on the desktop.

@@ -86,6 +86,7 @@ export interface ExcalidrawApi {
 		offsetLeft?: number;
 		offsetTop?: number;
 		zenModeEnabled?: boolean;
+		gridModeEnabled?: boolean;
 		boxSelectionMode?: "contain" | "overlap";
 		selectedElementIds?: Record<string, boolean>;
 		selectedGroupIds?: Record<string, boolean>;
@@ -262,7 +263,7 @@ export function applyViewport(leaf: WorkspaceLeaf | null, vp: ExcalidrawViewport
 	}
 }
 
-/** Enables Excalidraw's own Zen Mode for a Popout view once its API is live. */
+/** Enables Excalidraw's own Zen Mode for a view once its API is live. */
 export function enableZenMode(leaf: WorkspaceLeaf | null): boolean {
 	const api = getExcalidrawApi(leaf);
 	if (!api) return false;
@@ -275,7 +276,7 @@ export function enableZenMode(leaf: WorkspaceLeaf | null): boolean {
 }
 
 /**
- * Switches the Popout's box-selection to "overlap" (select anything the drag
+ * Switches a view's box-selection to "overlap" (select anything the drag
  * rectangle touches) instead of Excalidraw's default "contain" (must fully
  * enclose) — the PureRef-style behavior. `boxSelectionMode` is a live appState
  * field in current Excalidraw (packages/element/src/selection.ts reads it, the
@@ -295,10 +296,35 @@ export function enableOverlapSelection(leaf: WorkspaceLeaf | null): boolean {
 }
 
 /**
- * The main-window Excalidraw view's camera for a file, used to seed the Popout on
- * its first launch (per the "mirror on first launch, then persist" decision).
- * Only the main window is considered — Popouts (a different `ownerDocument`) are
- * skipped so we never mirror a Popout off itself.
+ * Turns the grid off in this view only. The grid setting is part of the Board's
+ * file, so every scene the view hands out for saving keeps the value the file
+ * had. Toggling the grid afterwards works, and also stays in this view.
+ */
+export function hideGridInThisView(leaf: WorkspaceLeaf | null): void {
+	const api = getExcalidrawApi(leaf);
+	if (!api) return;
+	const { gridModeEnabled } = api.getAppState();
+	type GetScene = (...args: unknown[]) => { appState?: Record<string, unknown> } | null;
+	const view = leaf!.view as unknown as Record<string, GetScene | undefined>;
+	// Autosave uses the second directly in current versions of the host plugin.
+	const names = ["getScene", "getSceneWithAppState"].filter((name) => typeof view[name] === "function");
+	// Without them the change would be saved, so leave the grid alone.
+	if (names.length === 0) return;
+	for (const name of names) {
+		const original = view[name]!;
+		view[name] = function (this: unknown, ...args: unknown[]) {
+			const scene = original.apply(this, args);
+			if (scene?.appState) scene.appState.gridModeEnabled = gridModeEnabled;
+			return scene;
+		};
+	}
+	if (gridModeEnabled) updateExcalidrawScene(leaf, { gridModeEnabled: false });
+}
+
+/**
+ * The main-window Excalidraw view's camera for a file, used to seed the Transparent
+ * editor the first time it opens a Board. Views in Obsidian's own Popouts (a
+ * different `ownerDocument`) are skipped.
  */
 export function readMainWindowViewportForFile(app: App, filePath: string): ExcalidrawViewState | null {
 	let result: ExcalidrawViewState | null = null;
@@ -312,27 +338,7 @@ export function readMainWindowViewportForFile(app: App, filePath: string): Excal
 	return result;
 }
 
-/**
- * Given the source view's camera and the Popout's own container size, produce the
- * camera that frames the same scene point at the same zoom. Excalidraw's transform
- * is `viewportPx = (scene + scroll) * zoom`, so matching the *center* (not the
- * top-left) across two differently-sized windows shifts scroll by half the size
- * delta in scene units.
- */
-export function mirrorViewport(
-	source: ExcalidrawViewState,
-	targetWidth: number,
-	targetHeight: number,
-): ExcalidrawViewport {
-	const zoom = source.zoom || 1;
-	return {
-		zoom,
-		scrollX: source.scrollX + (targetWidth - source.width) / (2 * zoom),
-		scrollY: source.scrollY + (targetHeight - source.height) / (2 * zoom),
-	};
-}
-
-/** Reads the Popout's own current container size (for mirror math after it has mounted). */
+/** A view's current container size. */
 export function readContainerSize(leaf: WorkspaceLeaf | null): { width: number; height: number } | null {
 	const s = readViewState(leaf);
 	return s ? { width: s.width, height: s.height } : null;
@@ -353,52 +359,48 @@ export function hasLoadingOverlay(leaf: WorkspaceLeaf | null): boolean {
 	return !!view?.containerEl?.querySelector(".LoadingMessage");
 }
 
+/** Give up on a save that stays busy; each round already waits up to five seconds inside Excalidraw. */
+const SAVE_ROUNDS = 12;
+
 /**
- * True while a live image references a binary absent from `getFiles()`.
- * This data check covers the gap before Excalidraw displays its loading overlay.
+ * Save a leaf's file and wait until it is on disk. False when the latest changes
+ * are not saved. Also accepts a Board opened as Markdown.
+ *
+ * Excalidraw's own save is not proof: it skips silently while another save runs,
+ * and marks the Board clean before the write finishes.
  */
-export function hasUnloadedFiles(leaf: WorkspaceLeaf | null): boolean {
-	const api = getExcalidrawApi(leaf);
-	if (!api?.getSceneElements || !api?.getFiles) return false;
+export async function saveBoard(app: App, leaf: WorkspaceLeaf | null): Promise<boolean> {
+	const view = leaf?.view as unknown as {
+		file?: TFile | null;
+		save?(): Promise<void>;
+		forceSave?(silent: boolean, waitIfBusy: boolean): Promise<void>;
+		isDirty?(): boolean;
+		saveCoordinator?: { isBusy?: boolean };
+	} | undefined;
+	if (!view?.file) return false;
 	try {
-		const files = api.getFiles();
-		return (api.getSceneElements() as readonly ImageSceneElement[]).some(
-			(el) => !el.isDeleted && el.fileId && !files[el.fileId],
-		);
-	} catch {
+		if (view.forceSave) {
+			let rounds = 0;
+			do await view.forceSave(true, true);
+			while (view.saveCoordinator?.isBusy && ++rounds < SAVE_ROUNDS);
+		} else {
+			await view.save?.();
+		}
+		if (view.saveCoordinator?.isBusy || view.isDirty?.()) return false;
+		// The adapter runs file operations in order, so this read returns only after
+		// every write queued before it.
+		await app.vault.adapter.read(view.file.path);
+		return true;
+	} catch (error) {
+		console.error("[Excalidraw PureRef] saving the Board failed.", error);
 		return false;
 	}
 }
 
 /**
- * Hides (or reveals) a Popout's Excalidraw container while its startup camera
- * and zen mode are still being applied, so the "mounts at Excalidraw's default
- * view, then visibly snaps to the saved viewport" transition isn't visible.
- *
- * Use an inline style on the stable container: Obsidian may reset custom classes
- * on a Popout body, while Excalidraw does not recreate this element on render.
- */
-// Passed as variables (not inlined) so this stays a forced inline !important
-// style — see the docblock above — without reading as swappable-for-a-class.
-const VEIL_IMPORTANT = "important";
-const VEIL_HIDDEN = "hidden";
-
-export function setContainerVeiled(leaf: WorkspaceLeaf | null, veiled: boolean): void {
-	const container = getExcalidrawView(leaf)?.containerEl;
-	if (!container) return;
-	if (veiled) {
-		container.style.setProperty("visibility", VEIL_HIDDEN, VEIL_IMPORTANT);
-	} else {
-		container.style.removeProperty("visibility");
-	}
-}
-
-/**
  * A size-independent camera: the scene coordinate at the center of the view,
- * plus zoom. This is the interchange used to keep the editable popout and the
- * read-only transparent window framed identically across a mode switch — each
- * side converts to/from it using its own view size, so the same scene point
- * stays centered at the same zoom even though the two windows differ slightly.
+ * plus zoom. Carries a camera between two windows of different sizes: the same
+ * scene point stays centered at the same zoom.
  *
  * Excalidraw's transform is `viewportPx = (scene + scroll) * zoom`, so the
  * scene point at container-center W/2 is `W/(2*zoom) - scroll`.
@@ -407,6 +409,21 @@ export interface SceneView {
 	cx: number;
 	cy: number;
 	zoom: number;
+}
+
+function toSceneView(state: ExcalidrawViewState): SceneView {
+	const zoom = state.zoom || 1;
+	return {
+		cx: state.width / (2 * zoom) - state.scrollX,
+		cy: state.height / (2 * zoom) - state.scrollY,
+		zoom,
+	};
+}
+
+/** The main window's camera for a Board, if the Board is open there. */
+export function readMainWindowSceneView(app: App, filePath: string): SceneView | null {
+	const state = readMainWindowViewportForFile(app, filePath);
+	return state ? toSceneView(state) : null;
 }
 
 /** The leaf's non-deleted scene elements, for bounding-box math. Null if unavailable. */
@@ -1216,19 +1233,13 @@ export function findExcalidrawLeafForNode(app: App, node: Node | null): Workspac
 	return containing ?? sameDoc;
 }
 
-/** The popout leaf's current camera as a SceneView, or null if unavailable. */
+/** A leaf's current camera as a SceneView, or null if unavailable. */
 export function readSceneView(leaf: WorkspaceLeaf | null): SceneView | null {
-	const s = readViewState(leaf);
-	if (!s) return null;
-	const zoom = s.zoom || 1;
-	return {
-		cx: s.width / (2 * zoom) - s.scrollX,
-		cy: s.height / (2 * zoom) - s.scrollY,
-		zoom,
-	};
+	const state = readViewState(leaf);
+	return state ? toSceneView(state) : null;
 }
 
-/** Applies a SceneView to the popout leaf, re-centered for its own container size. */
+/** Applies a SceneView to a leaf, re-centered for its own container size. */
 export function applySceneView(leaf: WorkspaceLeaf | null, view: SceneView): boolean {
 	const size = readContainerSize(leaf);
 	if (!size) return false;

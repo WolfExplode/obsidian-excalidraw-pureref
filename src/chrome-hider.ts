@@ -1,3 +1,6 @@
+/** Put on the window's <body>; styles.css hides chrome by it. */
+export const CHROME_HIDDEN_CLASS = "epr-popout-mode";
+
 const HIDE_SELECTORS = [
 	".workspace-ribbon",
 	".workspace-tab-header-container",
@@ -21,8 +24,8 @@ const INSET_ZERO = "0";
 
 /**
  * Hides Obsidian's outer chrome and Excalidraw's own in-canvas UI inside a
- * Popout (CONTEXT.md: "Popout" hides both layers). We tried a plain CSS
- * class (see CHROME_HIDDEN_CLASS in popout-manager.ts / styles.css) first,
+ * Transparent editor's window. We tried a plain CSS
+ * class (see CHROME_HIDDEN_CLASS above and styles.css) first,
  * but other installed plugins/snippets (Style Settings-style boolean toggle
  * classes such as `show-ribbon`/`show-view-header`, seen in real testing)
  * can carry the same specificity and `!important`, and win the cascade tie

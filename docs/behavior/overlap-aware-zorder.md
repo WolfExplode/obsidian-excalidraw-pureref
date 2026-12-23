@@ -3,7 +3,7 @@
 ## Scope
 
 Applies to **Ctrl/Cmd+]** (Bring Forward) and **Ctrl/Cmd+[** (Send Backward)
-only, in both the normal Excalidraw view and an editable PureRef Popout.
+only, in both the normal Excalidraw view and the Transparent editor.
 **Ctrl+Shift+]/[** (Bring to Front / Send to Back) are deliberately untouched.
 
 ## Problem this solves
@@ -46,8 +46,7 @@ keypress — same grouping rule as upstream's `toContiguousGroups`.
   history entry (same `captureUpdate: "IMMEDIATELY", commitToHistory: true`
   pattern as `applyPack`/`adjustSelectedElementsOpacity`).
 - [zorder-keys.ts](../../src/zorder-keys.ts)'s `attachZOrderKeydown` —
-  capture-phase `keydown` listener, wired per-window (main window + each
-  Popout) in `main.ts`/`popout-manager.ts`, same as `attachPackKeydown`.
+  capture-phase `keydown` listener, wired in `main.ts`, same as `attachPackKeydown`.
 
 Reordering is done by handing `updateScene` a fully-reordered `elements`
 array — no manual fractional-index bookkeeping is needed. Excalidraw's

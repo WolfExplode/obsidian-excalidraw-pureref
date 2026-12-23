@@ -2,8 +2,8 @@
 
 Excalidraw PureRef deliberately changes a small set of Excalidraw interactions
 to support a reference-board workflow. These rules apply while the host plugin
-is enabled, both in the normal Obsidian Excalidraw view and in an editable
-PureRef Popout unless noted otherwise.
+is enabled, both in the normal Obsidian Excalidraw view and in the Transparent
+editor unless noted otherwise.
 
 ## Pointer gestures
 
@@ -15,8 +15,8 @@ PureRef Popout unless noted otherwise.
 | Hold **C** and drag with images selected | Crops the selected images to the dragged screen rectangle. | Replaces normal canvas drag while C is held. |
 | **Alt+double-click** with cropped images selected | Removes the plugin's custom viewport crop when present; otherwise removes Excalidraw's native crop, restoring each image in place. | Adds a consistent uncrop gesture for both crop layers. |
 | Double-click a custom-cropped image | Opens Excalidraw's native crop editor for the generated image. | No longer removes the plugin's custom viewport crop. |
-| Right-button drag in an editable PureRef Popout | Moves the Popout OS window. | Replaces the normal right-click drag only in the Popout. |
-| **Ctrl/Cmd+wheel** or pinch zoom in an editable PureRef Popout | Changes zoom by Excalidraw's base linear wheel delta, anchored at the cursor. | Removes Excalidraw's additional logarithmic acceleration above 100% zoom. Normal Excalidraw views retain native zoom behavior. |
+| Right-button drag in the Transparent editor | Moves the window, whichever tool is active. A click without a drag still opens the context menu. | Excalidraw would otherwise pan with the right button while the hand tool or view mode is active. |
+| **Ctrl/Cmd+wheel** or pinch zoom in the Transparent editor | Changes zoom by Excalidraw's base linear wheel delta, anchored at the cursor. | Removes Excalidraw's additional logarithmic acceleration above 100% zoom. Normal Excalidraw views retain native zoom behavior. |
 
 All image crop and flip operations are one undoable Board change. A gesture with
 no selected image is left alone, except that plain Alt-drag is still normalized
@@ -26,22 +26,21 @@ to a normal move so it cannot duplicate a newly clicked element.
 
 | Shortcut | Plugin behavior | Scope |
 | --- | --- | --- |
-| **Ctrl+−** / **Ctrl++** with selected elements | Changes selected element opacity by 10%. | Normal view and editable Popout. |
-| **Ctrl+−** / **Ctrl++** without a selection | Does nothing in a normal Excalidraw view. Changes the editable PureRef Popout's whole-window opacity by 5%. | As stated. The Popout consumes this shortcut so Excalidraw does not zoom. |
-| **Ctrl+Arrow** | Packs selected packable references toward that edge. | Normal view and editable Popout. |
-| **Ctrl+Shift+P** | Rearranges selected packable references into a compact layout. | Normal view and editable Popout. |
-| **Ctrl+]** / **Ctrl+[** with a selection | Bring Forward / Send Backward jumps the selection past every element ahead of (or behind) it that its bounding box does not overlap, stopping just past the first one that does. Falls back to Excalidraw's native one-slot-per-press behavior if the selection touches a group or a frame. | Normal view and editable Popout. See [Overlap-aware Bring Forward / Send Backward](overlap-aware-zorder.md). Ctrl+Shift+]/[ (Bring to Front / Send to Back) are untouched — they already jump to the absolute front/back in one native call. |
-| **G** / **R** / **S** with selected elements | Starts a Blender-style move, rotation, or uniform scale around the selection center. Move to preview; left-click or Enter commits; Esc or right-click cancels. Hold **Shift** during rotation to snap to 15° increments. The transform runs through Excalidraw's native pointer pipeline, so bound text, connected arrows, frames, snapping, and other element relationships behave like a mouse transform. | Normal view and editable Popout. See [Excalidraw shortcut interception](../integrations/excalidraw-shortcut-interception.md) for how this shadows Excalidraw's own G/R/S bindings, verified live through community plugin 2.27.3. |
-| **R** without a selection | Does not select the Rectangle tool. Excalidraw's **2** shortcut remains available. | Normal view and editable Popout. |
-| **Alt+R** | Resets selected elements' rotation to 0, each element turning about its own center. With no selection it is a harmless no-op. The host plugin owns the key only while a Board is active, so another Alt+R command (such as Templater's) remains available everywhere else. | Normal view and editable Popout. See [Obsidian hotkey interception](../integrations/obsidian-hotkey-interception.md). |
-| **Alt+S** with selected images | Resets each image to 25% of its native pixel size about its own center. A natively cropped image uses 25% of its visible crop, never re-exposing cropped-away content. Rotation and flips are preserved. | Normal view and editable Popout. |
-| **Alt+S** otherwise | Does nothing. Excalidraw's "toggle object snap" shortcut is dropped because it also force-disables grid mode; toggle object snap from the canvas context menu instead. | Normal view and editable Popout. |
+| **Ctrl+−** / **Ctrl++** with selected elements | Changes selected element opacity by 10%. | Normal view and Transparent editor. |
+| **Ctrl+−** / **Ctrl++** without a selection | Does nothing in a normal Excalidraw view. Changes the Transparent editor's whole-window opacity by 5%. | As stated. The Transparent editor consumes this shortcut so Excalidraw does not zoom. |
+| **Ctrl+Arrow** | Packs selected packable references toward that edge. | Normal view and Transparent editor. |
+| **Ctrl+Shift+P** | Rearranges selected packable references into a compact layout. | Normal view and Transparent editor. |
+| **Ctrl+]** / **Ctrl+[** with a selection | Bring Forward / Send Backward jumps the selection past every element ahead of (or behind) it that its bounding box does not overlap, stopping just past the first one that does. Falls back to Excalidraw's native one-slot-per-press behavior if the selection touches a group or a frame. | Normal view and Transparent editor. See [Overlap-aware Bring Forward / Send Backward](overlap-aware-zorder.md). Ctrl+Shift+]/[ (Bring to Front / Send to Back) are untouched — they already jump to the absolute front/back in one native call. |
+| **G** / **R** / **S** with selected elements | Starts a Blender-style move, rotation, or uniform scale around the selection center. Move to preview; left-click or Enter commits; Esc or right-click cancels. Hold **Shift** during rotation to snap to 15° increments. The transform runs through Excalidraw's native pointer pipeline, so bound text, connected arrows, frames, snapping, and other element relationships behave like a mouse transform. | Normal view and Transparent editor. See [Excalidraw shortcut interception](../integrations/excalidraw-shortcut-interception.md) for how this shadows Excalidraw's own G/R/S bindings, verified live through community plugin 2.27.3. |
+| **R** without a selection | Does not select the Rectangle tool. Excalidraw's **2** shortcut remains available. | Normal view and Transparent editor. |
+| **Alt+R** | Resets selected elements' rotation to 0, each element turning about its own center. With no selection it is a harmless no-op. The host plugin owns the key only while a Board is active, so another Alt+R command (such as Templater's) remains available everywhere else. | Normal view and Transparent editor. See [Obsidian hotkey interception](../integrations/obsidian-hotkey-interception.md). |
+| **Alt+S** with selected images | Resets each image to 25% of its native pixel size about its own center. A natively cropped image uses 25% of its visible crop, never re-exposing cropped-away content. Rotation and flips are preserved. | Normal view and Transparent editor. |
+| **Alt+S** otherwise | Does nothing. Excalidraw's "toggle object snap" shortcut is dropped because it also force-disables grid mode; toggle object snap from the canvas context menu instead. | Normal view and Transparent editor. |
 | **X** | Deletes the selected elements. | Replaces Excalidraw's **X** shortcut for the free-draw tool. Normal Excalidraw deletion rules, including frames, bindings, and groups, still apply. |
-| **Ctrl+Alt+Left** / **Right** with two or more images selected | Resizes the selected images, centered in place, to their average displayed height / width. | Normal view and editable Popout. Also available from the canvas context menu: **Normalize → Height / Width**. |
-| **Ctrl+Alt+Up** / **Down** with two or more images selected | Resizes the selected images, centered in place, to their average displayed area / average native-image scale. | Normal view and editable Popout. Also available from the canvas context menu: **Normalize → Size / Scale**. |
-| **F11** | Opens or closes the PureRef Popout for the active Board. | An Excalidraw Board. |
-| **F10** | Switches an existing editable Popout and its read-only transparent reference mode. | Only when one of those modes exists. |
-| **Ctrl+Shift+E** | Exports every selected image/video/embed to a folder chosen via the native OS dialog. A natively cropped image is rendered to a fresh PNG holding only its visible crop (flips included); an uncropped vault image or any other local media file is copied byte-for-byte. Externally linked images are also exported, using loaded image bytes when available or reading the external file/HTTP(S) source otherwise. Their native crops follow the same PNG rule. | Normal view and editable Popout, when a Board is the active leaf. |
+| **Ctrl+Alt+Left** / **Right** with two or more images selected | Resizes the selected images, centered in place, to their average displayed height / width. | Normal view and Transparent editor. Also available from the canvas context menu: **Normalize → Height / Width**. |
+| **Ctrl+Alt+Up** / **Down** with two or more images selected | Resizes the selected images, centered in place, to their average displayed area / average native-image scale. | Normal view and Transparent editor. Also available from the canvas context menu: **Normalize → Size / Scale**. |
+| **F10** | Moves the active Board into the Transparent editor, or saves it and brings it back. | An Excalidraw Board, or while the Transparent editor is open. |
+| **Ctrl+Shift+E** | Exports every selected image/video/embed to a folder chosen via the native OS dialog. A natively cropped image is rendered to a fresh PNG holding only its visible crop (flips included); an uncropped vault image or any other local media file is copied byte-for-byte. Externally linked images are also exported, using loaded image bytes when available or reading the external file/HTTP(S) source otherwise. Their native crops follow the same PNG rule. | Normal view and Transparent editor, when a Board is the active leaf. |
 
 ## Canvas context menu
 
@@ -49,7 +48,7 @@ to a normal move so it cannot duplicate a newly clicked element.
   (GIF, video, audio, PDF, note, web page) are selected. It keeps everything
   selected whose source also appears in another selected element, and deselects
   the rest. Copies outside the selection do not count. If nothing repeats, the
-  selection is cleared. This works in the normal Board view and editable Popouts.
+  selection is cleared. This works in the normal Board view and the Transparent editor.
   - **Images** match by source file; native and custom crops of one source count
     as copies, following Find Duplicates' shared crop policy.
   - **Embedded files** match by path or, for media up to 512 MB, by contents, so
@@ -66,7 +65,7 @@ to a normal move so it cannot duplicate a newly clicked element.
   spinner and stop if the selection or Board changes while files are compared.
 - **Show in Explorer is added** when exactly one image with a local vault file
   is selected. It opens Windows File Explorer with that file selected, in the
-  normal Board view and editable Popouts. A custom crop reveals its generated
+  normal Board view and the Transparent editor. A custom crop reveals its generated
   image file; a native crop reveals the underlying source image. Remote images
   and images without a local file do not offer this action.
 - **Cut / Copy / Paste are removed** from Excalidraw's native right-click
@@ -107,7 +106,7 @@ paths, and links. Result labels retain the actual stored spelling.
 
 Click a metadata result to select and center it at the current zoom, or use
 **Select all matches** to select the matching elements together. Results update
-as the Board changes and work in both the main view and editable Popouts.
+as the Board changes and work in both the main view and the Transparent editor.
 The existing single-element Ctrl/Cmd+F Find Duplicates gesture remains available.
 
 ## Board selection count
@@ -116,19 +115,16 @@ The main window's bottom-right status bar shows the active Board's selected
 element count and media count (images and embeds). Groups count their selected
 constituents individually. Deleted elements and temporary modal-transform
 helpers are excluded. With nothing selected it shows zero; outside a Board it
-is hidden. Editable Popouts continue to hide the status bar with other chrome.
+is hidden. The Transparent editor hides the status bar with other chrome.
 
-## Popout defaults
+## Transparent editor defaults
 
-Editable PureRef Popouts are always-on-top and hide Obsidian chrome. They also
-enable Excalidraw's **overlap** box-selection mode, so a marquee selects every
-element it touches rather than only elements fully enclosed by it. The plugin
-preserves a Popout's viewport and native window opacity across editable/read-only
-mode switches. While at least one editable Popout is open, the plugin temporarily
-turns off Excalidraw's global **zoom to fit on view resize** setting. This keeps
-the canvas from refitting while the Popout is moved or resized, and restores the
-user's prior setting after the last Popout closes; because Excalidraw owns this
-setting globally, the normal Board view is affected for that interval too.
+The Transparent editor is always on top and hides all Obsidian and Excalidraw
+chrome. It enables Excalidraw's **overlap** box-selection mode, so a marquee
+selects every element it touches rather than only elements fully enclosed by it.
+It remembers each Board's window position, size, and camera. Excalidraw's
+automatic zoom to fit is off in that window only; the normal view keeps the user's
+settings.
 
 ## Import and media behavior
 
@@ -177,7 +173,7 @@ setting globally, the normal Board view is affected for that interval too.
   view or disabling the host plugin also flushes queued images. Cursor-relative,
   grouped, framed, bound, and other insertion types use their native path.
 - Dropped or pasted media is selected automatically after its import finishes,
-  in the normal Board view and editable Popouts. A batch selects all its newly
+  in the normal Board view and the Transparent editor. A batch selects all its newly
   imported media together, including animated-image replacements, after packing
   and Board saves finish. A single-file import selects that one element.
 

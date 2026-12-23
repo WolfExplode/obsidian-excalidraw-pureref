@@ -4,7 +4,7 @@ Excalidraw PureRef is a desktop-only Obsidian plugin for using an
 [Excalidraw](https://github.com/zsviczian/obsidian-excalidraw-plugin) Board as
 a PureRef-style reference surface. Visit the [original app's website](https://www.pureref.com/) to find out the eventual intended feature set of this plugin. 
 
-Turns an Excalidraw Board into a always-on-top reference Popout. 
+Turns an Excalidraw Board into a transparent, always-on-top reference window. 
 See the complete [interaction reference](docs/behavior/user-interaction-overrides.md).
 
 ## Features
@@ -21,14 +21,15 @@ Obsidian Excalidraw release uses its normal renderer. See the
 [renderer build handoff](docs/patches/README.md) and
 [feature scope](docs/adr/0017-smooth-image-navigation.md).
 
-### **Popout window** 
-- Pop the active Board out into a chrome-free,
-  always-on-top OS window (**F11**) that can be dragged with a right-button
-  drag, and toggled between a fully editable mode and a separate transparent,
-  click-through reference mode (**F10**).
+### **Transparent window**
+- **F10** moves the active Board into a see-through, chrome-free, always-on-top
+  window that stays fully editable. Drag with the right mouse button to move it,
+  and press **F10** again to bring the Board back.
+- The grid starts off in this window. Your Board's own grid setting is kept.
+- It runs a second copy of Obsidian, so it uses more memory than a normal tab.
 
 - **Opacity control** **Ctrl+−/+** adjusts selected-element opacity, or the
-  whole Popout window's opacity when nothing is selected.
+  whole window's opacity when nothing is selected.
   
 <img width="1280" height="694" alt="Pureref Mode" src="https://github.com/user-attachments/assets/9fba44d2-e3e9-482a-bd6a-4936fda09262" />
 
@@ -114,7 +115,7 @@ The [documentation guide](docs/README.md) routes both users and contributors to 
 For contributor workflow and repository-specific guardrails, see [AGENTS.md](AGENTS.md).
 
 ### Current status
-As the plugin is now, it's fully functional as a reference board, but still lacks some of the features that make pureref, pureref. (The transparent read-only Popout mode was the only way I managed to get some of the transparency features to render properly, if it feels clunky to use... I know.)
+As the plugin is now, it's fully functional as a reference board, but still lacks some of the features that make pureref, pureref.
 
 PureRef 1.10/1.11 and 2.0/2.1 image placements and notes can be imported from `.pur` files.
 Pen strokes, editable group structure, and rich note styling are not imported.

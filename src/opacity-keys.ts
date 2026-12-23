@@ -6,13 +6,13 @@ import type { HotkeyStore } from "./hotkey-store";
 
 /**
  * Handles Ctrl+minus/plus before Obsidian's command dispatcher sees it. This
- * gives a selection precedence over the PureRef Popout's window-opacity
+ * gives a selection precedence over the Transparent editor's window-opacity
  * commands, while deliberately leaving an unselected canvas alone.
  */
 export interface OpacityKeydownOptions {
 	/**
 	 * When set, this window owns Ctrl+plus/minus even without a selection. Used
-	 * by editable PureRef Popouts so Excalidraw cannot also interpret it as zoom.
+	 * by the Transparent editor so Excalidraw cannot also interpret it as zoom.
 	 */
 	onNoSelection?: (direction: -1 | 1) => void;
 }
@@ -23,6 +23,9 @@ export function attachOpacityKeydown(win: Window, app: App, hotkeys: HotkeyStore
 		// edited, so without this guard typing "-" or "=" inside that editor would be
 		// eaten as an opacity change instead of reaching the textarea.
 		if (isEditableTarget(event.target)) return;
+		// In the Transparent editor Obsidian may already have run the opacity command
+		// for this press; handling it here too would apply the step twice.
+		if (event.defaultPrevented) return;
 
 		const direction = eventMatchesAnyBinding(event, hotkeys.get("opacity-decrease"))
 			? -1
@@ -35,7 +38,7 @@ export function attachOpacityKeydown(win: Window, app: App, hotkeys: HotkeyStore
 		const changedSelection = !!leaf && adjustSelectedElementsOpacity(leaf, direction);
 		if (!changedSelection && !options.onNoSelection) return;
 
-		// A PureRef Popout owns this key even with no selection. This must run in
+		// The Transparent editor owns this key even with no selection. This must run in
 		// capture phase so Excalidraw never treats Ctrl+plus/minus as canvas zoom.
 		if (!changedSelection) options.onNoSelection?.(direction);
 

@@ -25,14 +25,14 @@ runtime (see [Evidence](#evidence)); re-verify after an Obsidian upgrade.
 
 ## Attaching per window
 
-DOM listeners reach only the window they are bound to, so every feature needs two
-wiring sites:
+This plugin binds its DOM listeners in [main.ts](../../main.ts), with
+`this.register(attachX(window, this.app))`. `Plugin.register` disposes them on
+unload. The Transparent editor runs its own copy of the plugin, so the same line
+covers it.
 
-1. **Main window** — in [main.ts](../../main.ts), `this.register(attachX(window, this.app))`.
-   `Plugin.register` disposes it on unload.
-2. **Each Popout** — in [popout-manager.ts](../../src/popout-manager.ts), inside the
-   post-open finalize step, `entry.detachX = attachX(doc.defaultView, this.plugin.app)`.
-   Store the disposer on the entry and call it when the Popout closes.
+Obsidian's own Popouts share the main window's plugin instance but have their own
+`window`. The plugin no longer opens any, and its gestures are not bound in one a
+user opens. The delivery rules below still matter for code that supports them.
 
 Conventions that matter:
 

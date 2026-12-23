@@ -1,5 +1,5 @@
 /** Domain records this host plugin owns in Obsidian's data.json. */
-export type PluginDataSection = "geometry" | "hotkeys" | "imageNavigation";
+export type PluginDataSection = "geometry" | "hotkeys" | "imageNavigation" | "transparentEditorStandby";
 
 /**
  * The Obsidian persistence seam used in production by Plugin and in tests by

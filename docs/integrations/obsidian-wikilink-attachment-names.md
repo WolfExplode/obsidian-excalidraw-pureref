@@ -4,7 +4,7 @@
 
 This is a workaround for an Obsidian vault-attachment limitation, not an
 Excalidraw interaction override. It applies to any file dropped for import
-(main window or Popout) whose name contains one of `# ^ [ ] |`.
+whose name contains one of `# ^ [ ] |`.
 
 Implementation lives in [popout-drop-bridge.ts](../../src/popout-drop-bridge.ts)
 (`sanitizeAttachmentName` / `desanitizeAttachmentName`), reused by
@@ -45,11 +45,8 @@ near-identical, and reversible:
 ever sees the original dropped filename (media-auto-pack's import tracking)
 still recognizes a vault file this renamed.
 
-## Note on the Popout cross-realm bridge
+## How the rename happens
 
-`popout-drop-bridge.ts`'s main job is unrelated: healing cross-realm
-`File`/`ArrayBuffer` drops into a Popout (see the file's module-level comment).
-Filename sanitization piggybacks on that same clone-and-re-dispatch path
-because both need to intercept the drop before Excalidraw's importer runs, but
-sanitization itself is not Popout-specific — it fires in the main window too
-whenever a dropped name is wikilink-unsafe.
+The drop is intercepted before Excalidraw's importer runs. Each file is cloned
+under its safe name, and the drag sequence is dispatched again with the clones.
+Drops whose names are already safe are left to Excalidraw.
