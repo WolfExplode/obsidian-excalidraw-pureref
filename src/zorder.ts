@@ -11,7 +11,7 @@
  * docs/behavior/overlap-aware-zorder.md.
  */
 
-import { elementAABB, type PackElement } from "./pack-elements";
+import { elementAABB, type PackElement, type Rect } from "./pack-elements";
 
 export type ZOrderDirection = "forward" | "backward";
 
@@ -24,9 +24,7 @@ export interface ZOrderElement extends PackElement {
 
 const EPS = 1e-6;
 
-function overlaps(a: ZOrderElement, b: ZOrderElement): boolean {
-	const ra = elementAABB(a);
-	const rb = elementAABB(b);
+function overlaps(ra: Rect, rb: Rect): boolean {
 	return ra.minX < rb.maxX - EPS && ra.maxX > rb.minX + EPS && ra.minY < rb.maxY - EPS && ra.maxY > rb.minY + EPS;
 }
 
@@ -78,45 +76,47 @@ export function planOverlapAwareZOrderMove(
 	let groups = toContiguousGroups(selectedIndices);
 	if (direction === "forward") groups = groups.reverse();
 
-	let elements = allElements.slice();
+	const elements = allElements.slice();
 	let moved = false;
+	const boxes = new Map<ZOrderElement, Rect>();
+	const boxOf = (element: ZOrderElement): Rect => {
+		let box = boxes.get(element);
+		if (!box) boxes.set(element, box = elementAABB(element));
+		return box;
+	};
 
 	for (const group of groups) {
-		// Re-resolve this run's current indices by id: an earlier run processed in
-		// this same call may have shifted everything ahead of (or behind) it. A
-		// single id->index pass replaces one findIndex scan per id.
-		const ids = group.map((index) => allElements[index].id);
-		const idSet = new Set(ids);
-		const indices: number[] = [];
-		elements.forEach((element, index) => {
-			if (idSet.has(element.id)) indices.push(index);
-		});
-		indices.sort((a, b) => a - b);
-		const runStart = indices[0];
-		const runEnd = indices[indices.length - 1];
+		// A run only shifts elements on its far side, and runs are taken from that
+		// side first, so this one still sits at its original indices.
+		const runStart = group[0];
+		const runEnd = group[group.length - 1];
 		const run = elements.slice(runStart, runEnd + 1);
-		const overlapsRun = (candidate: ZOrderElement) => run.some((element) => overlaps(element, candidate));
+		const runBoxes = run.map(boxOf);
+		const extent = runBoxes.reduce((all, box) => ({
+			id: "",
+			minX: Math.min(all.minX, box.minX), minY: Math.min(all.minY, box.minY),
+			maxX: Math.max(all.maxX, box.maxX), maxY: Math.max(all.maxY, box.maxY),
+		}));
+		const overlapsRun = (candidate: ZOrderElement) => {
+			const box = boxOf(candidate);
+			return overlaps(extent, box) && runBoxes.some((member) => overlaps(member, box));
+		};
 
 		if (direction === "forward") {
 			let stop = runEnd + 1;
 			while (stop < elements.length && !overlapsRun(elements[stop])) stop++;
 			if (stop >= elements.length) stop = elements.length - 1;
-			const before = elements.slice(0, runStart);
-			const displaced = elements.slice(runEnd + 1, stop + 1);
-			if (displaced.length === 0) continue;
-			const trailing = elements.slice(stop + 1);
-			elements = [...before, ...displaced, ...run, ...trailing];
-			moved = true;
+			if (stop === runEnd) continue;
+			elements.copyWithin(runStart, runEnd + 1, stop + 1);
+			run.forEach((element, offset) => { elements[stop - run.length + 1 + offset] = element; });
 		} else {
 			let stop = runStart - 1;
 			while (stop >= 0 && !overlapsRun(elements[stop])) stop--;
-			const before = elements.slice(0, stop + 1);
-			const displaced = elements.slice(stop + 1, runStart);
-			if (displaced.length === 0) continue;
-			const trailing = elements.slice(runEnd + 1);
-			elements = [...before, ...run, ...displaced, ...trailing];
-			moved = true;
+			if (stop + 1 === runStart) continue;
+			elements.copyWithin(stop + 1 + run.length, stop + 1, runStart);
+			run.forEach((element, offset) => { elements[stop + 1 + offset] = element; });
 		}
+		moved = true;
 	}
 
 	return moved ? elements : null;

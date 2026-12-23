@@ -477,9 +477,17 @@ function getPackUnits(
 	const units: PackElement[] = [];
 	const memberIdsByUnit = new Map<string, ReadonlySet<string>>();
 
+	const membersByGroup = new Map<string, SceneElement[]>();
+	if (selectedGroupIds.size) for (const el of all) {
+		const groupId = el.isDeleted ? undefined : el.groupIds?.[el.groupIds.length - 1];
+		if (!groupId || !selectedGroupIds.has(groupId)) continue;
+		const members = membersByGroup.get(groupId);
+		if (members) members.push(el);
+		else membersByGroup.set(groupId, [el]);
+	}
 	for (const groupId of selectedGroupIds) {
-		const members = all.filter((el) => !el.isDeleted && el.groupIds?.[el.groupIds.length - 1] === groupId);
-		if (members.length === 0) continue;
+		const members = membersByGroup.get(groupId);
+		if (!members) continue;
 		const bounds = members.map((el) => {
 			const angle = el.angle ?? 0;
 			const cos = Math.abs(Math.cos(angle));
@@ -584,8 +592,12 @@ export function bringSelectionPastOverlap(leaf: WorkspaceLeaf | null, direction:
 	const ids = new Set(Object.keys(selectedIds).filter((id) => selectedIds[id]));
 	if (ids.size === 0) return false;
 
-	const next = planOverlapAwareZOrderMove(all, ids, direction);
-	if (!next) return false;
+	const planned = planOverlapAwareZOrderMove(all, ids, direction);
+	if (!planned) return false;
+	// Excalidraw writes new order keys into the elements it is handed. Give it
+	// copies: changing the live ones first leaves history nothing to compare, and
+	// the move could not be undone. Without a key, exactly these get a new one.
+	const next = planned.map((el) => ids.has(el.id) ? { ...el, index: null } : el);
 
 	try {
 		view.updateScene({ elements: next, captureUpdate: "IMMEDIATELY", commitToHistory: true });

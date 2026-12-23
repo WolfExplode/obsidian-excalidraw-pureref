@@ -83,6 +83,18 @@ each one restyled the whole window. Three rules keep that cheap:
 Look an embed up with `findEmbed`, inside its own editor. Its id repeats when a
 Board is open twice, which used to stop GIFs from being held still there.
 
+### Operations on a large selection
+
+Work per operation must be proportional to the selection, never to its square.
+Every slow one repeated a whole-Board step for each selected element: undo copied
+the element map, the lock overlay recounted its group in every frame, the context
+menu rebuilt the list of selected ids, and optimal arrange built a full layout for
+each row width it tried. Build a map or a set once, outside the loop.
+
+Do not hand reordered live elements to `updateScene`. Obsidian Excalidraw writes
+their new order keys before history compares them, so the change cannot be undone;
+Ctrl+] and Ctrl+[ had this fault. Pass copies of the moved elements, without a key.
+
 ### Imports
 
 Obsidian runs one file operation at a time and lists the whole folder for each new
@@ -145,3 +157,27 @@ First pan after opening, 40 frames that bring 39 embeds into view, three runs ea
 | Frames over 50 ms | 16-18 | 2-4 |
 
 What remains is mostly each embed's own first load, such as Obsidian's PDF viewer.
+
+### Operations with everything selected
+
+The same Board after it grew to 6,293 elements (5,786 images, 506 embeds).
+Milliseconds from the key press or click until frames are smooth again, one run each.
+
+| Operation | Before | Now |
+| --- | --- | --- |
+| Lock | 24,900 | 70 |
+| Open the context menu | 14,900 | 90 |
+| Undo | 3,100 | 70 |
+| Undo a delete | 4,200 | 550 |
+| Optimal arrange | 3,100 | 570 |
+| Normalize height | 840 | 130 |
+| Delete duplicate media | 660 | 220 |
+| Bring 1,000 elements forward | 580 | under 45 |
+| Select media with duplicates | 510 | under 45 |
+| Reset image scale | 260 | 150 |
+| Flip | 230 | 140 |
+| Align, distribute, gravity arrange | 130-160 | 95-145 |
+
+Undo is the time to undo an align; it was about 3 s after any of these. With 100
+elements selected everything takes under 60 ms. Results, compared element by
+element, are the same as before.

@@ -89,9 +89,13 @@ async function calculateNormalizedImages(leaf: WorkspaceLeaf, mode: ImageNormali
 	if (images.length < 2) return false;
 
 	let factors: number[];
-	if (mode === "height") factors = images.map((image) => average(images.map((item) => item.height)) / image.height);
-	else if (mode === "width") factors = images.map((image) => average(images.map((item) => item.width)) / image.width);
-	else if (mode === "size") {
+	if (mode === "height") {
+		const target = average(images.map((image) => image.height));
+		factors = images.map((image) => target / image.height);
+	} else if (mode === "width") {
+		const target = average(images.map((image) => image.width));
+		factors = images.map((image) => target / image.width);
+	} else if (mode === "size") {
 		const targetArea = average(images.map((image) => image.width * image.height));
 		factors = images.map((image) => Math.sqrt(targetArea / (image.width * image.height)));
 	} else {

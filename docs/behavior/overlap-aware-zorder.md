@@ -59,6 +59,11 @@ in `packages/element/src/Scene.ts`) — array order is the source of truth, the
 (`syncMovedIndices`), so passing a freshly-ordered array through the public
 `updateScene` API is a sanctioned way to reorder, not a workaround.
 
+The moved elements are handed over as copies with `index: null`. The Obsidian
+plugin's own `updateScene` runs `syncInvalidIndices` before Excalidraw records the
+change; when that wrote into the live elements, history saw no difference and the
+move could not be undone.
+
 ## Deliberate scope cut: groups and frames
 
 `bringSelectionPastOverlap` returns `false` (a no-op) whenever `editingGroupId`

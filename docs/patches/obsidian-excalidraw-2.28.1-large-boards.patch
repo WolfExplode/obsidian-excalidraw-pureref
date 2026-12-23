@@ -1481,7 +1481,7 @@ index b40e5344..f2579717 100644
      }
    });
 diff --git a/src/view/ExcalidrawView.ts b/src/view/ExcalidrawView.ts
-index e542b3c5..91aeafba 100644
+index e542b3c5..59c8ed2a 100644
 --- a/src/view/ExcalidrawView.ts
 +++ b/src/view/ExcalidrawView.ts
 @@ -1,3 +1,5 @@
@@ -1542,6 +1542,57 @@ index e542b3c5..91aeafba 100644
          const fileIds = batch.map((file) => file.id);
          const skipSvgNormalization = new Set(
            batch
+@@ -4834,12 +4844,12 @@ export default class ExcalidrawView
+       }
+       //return { id: null, text: null };
+     }
++    const firstSelectedId = Object.keys(
++      api.getAppState().selectedElementIds,
++    )[0];
+     const selectedElement = api
+       .getSceneElements()
+-      .filter(
+-        (el: ExcalidrawElement) =>
+-          el.id === Object.keys(api.getAppState().selectedElementIds)[0],
+-      );
++      .filter((el: ExcalidrawElement) => el.id === firstSelectedId);
+     if (selectedElement.length === 0) {
+       return { id: null, text: null };
+     }
+@@ -4902,12 +4912,12 @@ export default class ExcalidrawView
+       }
+       //return { id: null, fileId: null };
+     }
++    const firstSelectedId = Object.keys(
++      api.getAppState().selectedElementIds,
++    )[0];
+     const selectedElement = api
+       .getSceneElements()
+-      .filter(
+-        (el: ExcalidrawElement) =>
+-          el.id == Object.keys(api.getAppState().selectedElementIds)[0],
+-      );
++      .filter((el: ExcalidrawElement) => el.id === firstSelectedId);
+     if (selectedElement.length === 0) {
+       return { id: null, fileId: null };
+     }
+@@ -4952,12 +4962,12 @@ export default class ExcalidrawView
+       }
+       //return { id: null, text: null };
+     }
++    const firstSelectedId = Object.keys(
++      api.getAppState().selectedElementIds,
++    )[0];
+     const selectedElement = api
+       .getSceneElements()
+-      .filter(
+-        (el: ExcalidrawElement) =>
+-          el.id == Object.keys(api.getAppState().selectedElementIds)[0],
+-      );
++      .filter((el: ExcalidrawElement) => el.id === firstSelectedId);
+     if (selectedElement.length === 0) {
+       return { id: null, text: null };
+     }
 @@ -5202,12 +5212,16 @@ export default class ExcalidrawView
      const files: BinaryFileData[] = [];
      if (images && Object.keys(images).length > 0) {
@@ -1574,6 +1625,25 @@ index e542b3c5..91aeafba 100644
              mimeType: images[k].mimeType,
              size: images[k].size,
              isDark: st.theme === "dark",
+@@ -8151,16 +8165,13 @@ export default class ExcalidrawView
+     if (!selectedElements) {
+       return [];
+     }
+-    const selectedElementsKeys = Object.keys(selectedElements);
+-    if (!selectedElementsKeys) {
+-      return [];
+-    }
++    const selectedElementsKeys = new Set(Object.keys(selectedElements));
+ 
+     const elementIDs = new Set<string>();
+ 
+     const elements: ExcalidrawElement[] = api
+       .getSceneElements()
+-      .filter((e) => selectedElementsKeys.includes(e.id));
++      .filter((e) => selectedElementsKeys.has(e.id));
+ 
+     const containerBoundTextElmenetsReferencedInElements = elements
+       .filter(
 diff --git a/src/view/components/CustomEmbeddable.tsx b/src/view/components/CustomEmbeddable.tsx
 index 4a9b45f6..26f271b3 100644
 --- a/src/view/components/CustomEmbeddable.tsx

@@ -26,6 +26,23 @@ index 4b83aa7..39233f7 100644
    link = link.match(/https:\/\/[^\s)]+/)?.[0] ?? link; //zsviczian removes markup like [](https://..) or (ontology: [](https://..))
    link = normalizeLink(link);
  
+diff --git a/packages/element/src/binding.ts b/packages/element/src/binding.ts
+index b0c6a56..d016ffc 100644
+--- a/packages/element/src/binding.ts
++++ b/packages/element/src/binding.ts
+@@ -1331,6 +1331,12 @@ export const updateBoundElements = (
+     return;
+   }
+ 
++  // zsviczian -- nothing to visit, and `changedElements` costs a copy of the
++  // whole scene map per element (O(n^2) when undoing a large selection)
++  if (!changedElement.boundElements?.length) {
++    return;
++  }
++
+   const { simultaneouslyUpdated } = options ?? {};
+   const simultaneouslyUpdatedElementIds = getSimultaneouslyUpdatedElementIds(
+     simultaneouslyUpdated,
 diff --git a/packages/element/src/elementLink.ts b/packages/element/src/elementLink.ts
 index 8781e69..287e25b 100644
 --- a/packages/element/src/elementLink.ts
@@ -53,6 +70,53 @@ index 8781e69..287e25b 100644
    try {
      const _url = new URL(url);
      return (
+diff --git a/packages/element/src/groups.ts b/packages/element/src/groups.ts
+index c090a53..6e0a346 100644
+--- a/packages/element/src/groups.ts
++++ b/packages/element/src/groups.ts
+@@ -244,10 +244,16 @@ export const selectGroupsFromGivenElements = (
+   elements: readonly NonDeletedExcalidrawElement[],
+   appState: InteractiveCanvasAppState,
+ ) => {
+-  let nextAppState: InteractiveCanvasAppState = {
+-    ...appState,
+-    selectedGroupIds: {},
+-  };
++  // zsviczian -- count members once instead of scanning all elements for each
++  // of them, which took O(n^2) per rendered frame for a large locked selection
++  const memberCount = new Map<GroupId, number>();
++  for (const element of elements) {
++    for (const groupId of element.groupIds) {
++      memberCount.set(groupId, (memberCount.get(groupId) ?? 0) + 1);
++    }
++  }
++
++  const selectedGroupIds: InteractiveCanvasAppState["selectedGroupIds"] = {};
+ 
+   for (const element of elements) {
+     let groupIds = element.groupIds;
+@@ -257,16 +263,14 @@ export const selectGroupsFromGivenElements = (
+         groupIds = groupIds.slice(0, indexOfEditingGroup);
+       }
+     }
+-    if (groupIds.length > 0) {
+-      const groupId = groupIds[groupIds.length - 1];
+-      nextAppState = {
+-        ...nextAppState,
+-        ...selectGroup(groupId, nextAppState, elements),
+-      };
++    const groupId = groupIds[groupIds.length - 1];
++    // a group with a single member is not a group
++    if (groupId && memberCount.get(groupId)! > 1) {
++      selectedGroupIds[groupId] = true;
+     }
+   }
+ 
+-  return nextAppState.selectedGroupIds;
++  return selectedGroupIds;
+ };
+ 
+ export const editGroupForSelectedElement = (
 diff --git a/packages/element/src/image.ts b/packages/element/src/image.ts
 index 6b5a556..f2e7a67 100644
 --- a/packages/element/src/image.ts
@@ -578,6 +642,21 @@ index bd3a76d..46542f1 100644
    for (const element of elements.values()) {
      if (appState.selectedElementIds[element.id]) {
        if (isNonDeletedElement(element)) {
+diff --git a/packages/element/src/zindex.ts b/packages/element/src/zindex.ts
+index f18bc9b..af99228 100644
+--- a/packages/element/src/zindex.ts
++++ b/packages/element/src/zindex.ts
+@@ -507,8 +507,9 @@ const shiftElementsToEnd = (
+     return elements;
+   }
+ 
++  const movedIndices = new Set(indicesToMove); // zsviczian -- avoid O(n^2)
+   for (let index = leadingIndex; index < trailingIndex + 1; index++) {
+-    if (!indicesToMove.includes(index)) {
++    if (!movedIndices.has(index)) {
+       displacedElements.push(elements[index]);
+     }
+   }
 diff --git a/packages/element/tests/imageDeferral.test.ts b/packages/element/tests/imageDeferral.test.ts
 new file mode 100644
 index 0000000..ee93ad0
@@ -816,6 +895,75 @@ index 70aa874..597ef81 100644
      expect(context.drawImage).toHaveBeenLastCalledWith(
        ready,
        0,
+diff --git a/packages/element/tests/selectGroups.test.ts b/packages/element/tests/selectGroups.test.ts
+new file mode 100644
+index 0000000..a158b6d
+--- /dev/null
++++ b/packages/element/tests/selectGroups.test.ts
+@@ -0,0 +1,30 @@
++import { selectGroupsFromGivenElements } from "../src/groups";
++
++import type { NonDeletedExcalidrawElement } from "../src/types";
++
++const select = (groups: string[][], editingGroupId: string | null = null) =>
++  selectGroupsFromGivenElements(
++    groups.map((groupIds, index) => ({
++      id: `e${index}`,
++      groupIds,
++    })) as unknown as NonDeletedExcalidrawElement[],
++    { editingGroupId, selectedGroupIds: { stale: true } } as any,
++  );
++
++describe("selectGroupsFromGivenElements", () => {
++  it("selects the outermost group of each element", () => {
++    expect(
++      select([["in", "out"], ["in", "out"], ["other"], ["other"], []]),
++    ).toEqual({ out: true, other: true });
++  });
++
++  it("skips a group with a single member", () => {
++    expect(select([["alone"], ["pair"], ["pair"]])).toEqual({ pair: true });
++  });
++
++  it("selects the group inside the one being edited", () => {
++    expect(select([["in", "out"], ["in", "out"], ["out"]], "out")).toEqual({
++      in: true,
++    });
++  });
++});
+diff --git a/packages/excalidraw/actions/actionFlip.ts b/packages/excalidraw/actions/actionFlip.ts
+index b7e1527..890f147 100644
+--- a/packages/excalidraw/actions/actionFlip.ts
++++ b/packages/excalidraw/actions/actionFlip.ts
+@@ -161,19 +161,15 @@ const flipElements = (
+   // of the selection, so we need to center the group back to the original
+   // position so that repeated flips don't accumulate the offset
+ 
+-  const { elbowArrows, otherElements } = selectedElements.reduce(
+-    (
+-      acc: {
+-        elbowArrows: ExcalidrawElbowArrowElement[];
+-        otherElements: ExcalidrawElement[];
+-      },
+-      element,
+-    ) =>
+-      isElbowArrow(element)
+-        ? { ...acc, elbowArrows: acc.elbowArrows.concat(element) }
+-        : { ...acc, otherElements: acc.otherElements.concat(element) },
+-    { elbowArrows: [], otherElements: [] },
+-  );
++  const elbowArrows: ExcalidrawElbowArrowElement[] = [];
++  const otherElements: ExcalidrawElement[] = [];
++  for (const element of selectedElements) {
++    if (isElbowArrow(element)) {
++      elbowArrows.push(element);
++    } else {
++      otherElements.push(element);
++    }
++  }
+ 
+   const { midX: newMidX, midY: newMidY } =
+     getCommonBoundingBox(selectedElements);
 diff --git a/packages/excalidraw/components/App.tsx b/packages/excalidraw/components/App.tsx
 index 62d9af5..d7d901f 100644
 --- a/packages/excalidraw/components/App.tsx
@@ -1178,6 +1326,25 @@ index 62d9af5..d7d901f 100644
        ) {
          const [gridX, gridY] = getGridPoint(
            pointerCoords.x,
+diff --git a/packages/excalidraw/components/UnlockPopup.tsx b/packages/excalidraw/components/UnlockPopup.tsx
+index 6d9df22..bb3e397 100644
+--- a/packages/excalidraw/components/UnlockPopup.tsx
++++ b/packages/excalidraw/components/UnlockPopup.tsx
+@@ -68,12 +68,8 @@ const UnlockPopup = ({
+         flushSync(() => {
+           const groupIds = selectGroupsFromGivenElements(elements, app.state);
+           app.setState({
+-            selectedElementIds: elements.reduce(
+-              (acc, element) => ({
+-                ...acc,
+-                [element.id]: true,
+-              }),
+-              {},
++            selectedElementIds: Object.fromEntries(
++              elements.map((element) => [element.id, true as const]),
+             ),
+             selectedGroupIds: groupIds,
+             activeLockedId: null,
 diff --git a/packages/excalidraw/components/canvases/InteractiveCanvas.tsx b/packages/excalidraw/components/canvases/InteractiveCanvas.tsx
 index ea83056..7d9c238 100644
 --- a/packages/excalidraw/components/canvases/InteractiveCanvas.tsx

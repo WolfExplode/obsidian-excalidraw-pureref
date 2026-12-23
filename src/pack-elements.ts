@@ -236,6 +236,32 @@ function shelfPack(items: SizedItem[], maxWidth: number, gap: number): Shelf {
 }
 
 /**
+ * The size `shelfPack` would give, without recording positions: the sweep below
+ * tries a width per item, and building a map for each took seconds on a large
+ * selection. Items must be tallest-first, so a row is as tall as its first item.
+ */
+function shelfSize(widths: Float64Array, heights: Float64Array, maxWidth: number, gap: number): { width: number; height: number } {
+	const limit = maxWidth + 1e-6;
+	let x = 0;
+	let y = 0;
+	let rowHeight = 0;
+	let width = 0;
+	for (let i = 0; i < widths.length; i++) {
+		let right = x + widths[i];
+		if (x > 0 && right > limit) {
+			y += rowHeight + gap;
+			x = 0;
+			right = widths[i];
+			rowHeight = 0;
+		}
+		if (x === 0 && heights[i] > rowHeight) rowHeight = heights[i];
+		if (right > width) width = right;
+		x = right + gap;
+	}
+	return { width, height: y + rowHeight };
+}
+
+/**
  * PureRef-style "Optimal" arrange (Ctrl+Shift+P): re-lays the selection into a
  * compact, roughly-square 2D block, top-left anchored where the selection
  * currently sits. Unlike the gravity pack this ignores current arrangement and
@@ -283,20 +309,23 @@ export function planOptimalPack(elements: PackElement[], gap: number): PackMove[
 		running += gap;
 	}
 
-	let best: Shelf | null = null;
+	const widths = Float64Array.from(sorted, (it) => it.w);
+	const heights = Float64Array.from(sorted, (it) => it.h);
+	let bestWidth: number | null = null;
 	let bestRatio = Infinity;
 	let bestArea = Infinity;
 	for (const maxWidth of candidates) {
-		const shelf = shelfPack(sorted, maxWidth, gap);
+		const shelf = shelfSize(widths, heights, maxWidth, gap);
 		const ratio = Math.max(shelf.width, shelf.height) / Math.min(shelf.width, shelf.height);
 		const area = shelf.width * shelf.height;
 		if (ratio < bestRatio - 1e-9 || (Math.abs(ratio - bestRatio) < 1e-9 && area < bestArea)) {
-			best = shelf;
+			bestWidth = maxWidth;
 			bestRatio = ratio;
 			bestArea = area;
 		}
 	}
-	if (!best) return [];
+	if (bestWidth === null) return [];
+	const best = shelfPack(sorted, bestWidth, gap);
 
 	const moves: PackMove[] = [];
 	for (const it of items) {
