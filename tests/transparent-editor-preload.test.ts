@@ -68,7 +68,7 @@ test("config writes are dropped in every calling style; vault writes go through"
 test("the page sees an empty layout and only the plugins a Board needs", () => withGuardedVault(async ({ config, fs }) => {
 	const write = (name: string, value: unknown) => realFs.writeFileSync(path.join(config, name), JSON.stringify(value));
 	write("workspace.json", { main: "the user's tabs", floating: "the user's popouts" });
-	write("community-plugins.json", ["obsidian-git", "obsidian-excalidraw-plugin", "excalidraw-pureref", "extended-file-support"]);
+	write("community-plugins.json", ["obsidian-git", "obsidian-excalidraw-plugin", "excalidraw-pureref-fork", "excalidraw-pureref", "extended-file-support"]);
 	write("core-plugins.json", { sync: true, canvas: true, "daily-notes": true });
 	write("appearance.json", { theme: "obsidian" });
 	const read = async (name: string) => JSON.parse(await fs.promises.readFile(path.join(config, name), "utf8"));
@@ -76,15 +76,17 @@ test("the page sees an empty layout and only the plugins a Board needs", () => w
 	const workspace = await read("workspace.json");
 	assert.equal(workspace.floating, undefined);
 	assert.deepEqual(workspace.lastOpenFiles, []);
-	assert.deepEqual(await read("community-plugins.json"), ["obsidian-excalidraw-plugin", "excalidraw-pureref", "extended-file-support"]);
+	assert.deepEqual(await read("community-plugins.json"), ["obsidian-excalidraw-plugin", "excalidraw-pureref-fork", "excalidraw-pureref", "extended-file-support"]);
 	const core = await read("core-plugins.json");
 	assert.deepEqual([core.sync, core["daily-notes"], core.canvas], [false, false, true]);
 	assert.deepEqual(await read("appearance.json"), { theme: "obsidian" });
 
-	realFs.mkdirSync(path.join(config, "plugins", "obsidian-excalidraw-plugin"), { recursive: true });
-	const excalidrawSettings = path.join("plugins", "obsidian-excalidraw-plugin", "data.json");
-	write(excalidrawSettings, { folder: "Boards", showNewVersionNotification: true });
-	assert.deepEqual(await read(excalidrawSettings), { folder: "Boards", showNewVersionNotification: false });
+	for (const host of ["obsidian-excalidraw-plugin", "excalidraw-pureref-fork"]) {
+		realFs.mkdirSync(path.join(config, "plugins", host), { recursive: true });
+		const excalidrawSettings = path.join("plugins", host, "data.json");
+		write(excalidrawSettings, { folder: "Boards", showNewVersionNotification: true });
+		assert.deepEqual(await read(excalidrawSettings), { folder: "Boards", showNewVersionNotification: false });
+	}
 
 	assert.ok(Buffer.isBuffer(await fs.promises.readFile(path.join(config, "workspace.json"))));
 	await assert.rejects(fs.promises.readFile(path.join(config, "missing.json"), "utf8"), { code: "ENOENT" });

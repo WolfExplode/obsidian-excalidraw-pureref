@@ -25,7 +25,7 @@ const path = require("path");
 const SESSION_ARGUMENT = "--epr-transparent-editor=";
 
 /** Plugins a Board needs. Everything else stays off in this window. */
-const ALLOWED_PLUGINS = ["obsidian-excalidraw-plugin", "excalidraw-pureref", "extended-file-support"];
+const ALLOWED_PLUGINS = ["obsidian-excalidraw-plugin", "excalidraw-pureref-fork", "excalidraw-pureref", "extended-file-support"];
 
 /** Core plugins that write on their own, or open something at startup. */
 const DISABLED_CORE_PLUGINS = ["sync", "publish", "file-recovery", "daily-notes", "workspaces"];
@@ -72,7 +72,7 @@ function overrideConfigContent(relative, readOriginal) {
 		for (const id of DISABLED_CORE_PLUGINS) config[id] = false;
 		return JSON.stringify(config);
 	}
-	if (relative === "plugins/obsidian-excalidraw-plugin/data.json") {
+	if (relative === "plugins/obsidian-excalidraw-plugin/data.json" || relative === "plugins/excalidraw-pureref-fork/data.json") {
 		// The normal window already announces plugin and script updates.
 		return JSON.stringify({ ...JSON.parse(readOriginal()), showNewVersionNotification: false });
 	}
